@@ -398,9 +398,10 @@ local function candidate()
             if order and order.e and order.t>0 then exit={p=order.t,q=order.q} end
         end
         if lot.n>0 and lot.route=='resale' and exit and exit.p>0 then
-            local bag,slot,info=findSlot(lot)
+            local bag,slot=findSlot(lot)
             if bag then
-                local n=math.min(lot.n,info.stackCount,exit.q-(s.posted[lot.id] or 0))
+                -- As auxForever does on Forever, one commodity post takes units from every stack.
+                local n=math.min(lot.n,bagCount(lot.id),exit.q-(s.posted[lot.id] or 0))
                 if n>0 then
                     local deposit=AH.CalculateCommodityDeposit(lot.id,POST_DURATION,n)
                     if deposit and GetMoney()-deposit>=NS.EffectiveReserve() then
@@ -428,12 +429,12 @@ function NS.PostStatus()
     for _,lot in ipairs(s.lots) do
         if lot.n>0 and lot.route=='resale' then
             local exit=NS.Plan.exits and NS.Plan.exits[lot.id]
-            local bag,_,info=findSlot(lot)
+            local bag=findSlot(lot)
             local left=exit and exit.q-((s.posted or {})[lot.id] or 0)
             local why=not exit and ('no AH exit in plan rev '..tostring(NS.Plan.rev)..' (thin or stale demand)')
                 or not bag and 'not found in bags'
                 or left<=0 and 'this plan\'s quantity is already listed'
-                or ('ready: '..math.min(lot.n,info.stackCount,left)..' @ '..NS.Snipe.Coin(exit.p))
+                or ('ready: '..math.min(lot.n,bagCount(lot.id),left)..' @ '..NS.Snipe.Coin(exit.p))
             lines[#lines+1]=label(lot.id,lot.n)..': '..why
         end
     end
@@ -446,7 +447,7 @@ local function postClick()
     if post and post.warning then
         local info=Bags.GetContainerItemInfo(post.bag,post.slot)
         if not AH.ConfirmPostCommodity or NS.Now()>post.expiry or NS.Plan.ts~=post.planTime
-            or not info or info.itemID~=post.lot.id or info.stackCount<post.n then return end
+            or not info or info.itemID~=post.lot.id or bagCount(post.lot.id)<post.n then return end
         local deposit=AH.CalculateCommodityDeposit(post.lot.id,POST_DURATION,post.n)
         if not deposit or GetMoney()-deposit<NS.EffectiveReserve() then return end
         post.warning=false

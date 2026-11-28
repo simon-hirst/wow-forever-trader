@@ -408,6 +408,30 @@ class TradingLoop(unittest.TestCase):
         self.assertIn('post: listed Cloth x3', self.log())
         self.assertNotIn('post paused', self.log())
 
+    def test_one_press_posts_every_stack_of_a_lot(self):
+        self.sim.set_items({456: dict(name='Peacebloom', vendor=10, stack=20, quality=1, sub='Herb', classID=7, subclassID=9)})
+        self.sim.lua.execute("""
+            herbs, posted = 40, nil
+            C_Container.GetContainerNumSlots=function(bag) return bag==0 and 3 or 0 end
+            C_Container.GetContainerItemInfo=function(bag,slot)
+                if slot==1 and bagqty>0 then return {itemID=123,stackCount=bagqty,hyperlink='item:123'} end
+                if slot==2 and herbs>0 then return {itemID=456,stackCount=math.min(20,herbs),hyperlink='item:456'} end
+                if slot==3 and herbs>20 then return {itemID=456,stackCount=herbs-20,hyperlink='item:456'} end
+            end
+            C_AuctionHouse.PostCommodity=function(loc,duration,n,price)
+                assert(__hardware); posted={n=n,price=price}; herbs=herbs-n
+                __money=__money-1
+                return false
+            end
+            ForeverTrader_ReceivePlan({rev=2,ts=GetServerTime(),expires=GetServerTime()+900,items={},exits={[456]={p=50,q=100}}})
+            __fire('AUCTION_HOUSE_SHOW')
+        """)
+        self.sim.run(1)
+        self.sim.lua.execute("__press(function() ForeverTraderPostButton:Click() end)")
+        self.sim.run(2)
+        self.assertEqual(self.sim.lua.eval('posted.n'), 40)
+        self.assertIn('post: listed Peacebloom x40', self.log())
+
     def test_stock_status_lists_managed_lots_and_log_explains_steps(self):
         self.assertEqual(list(self.ns.TradingStatus().values()), ['no managed stock on this character'])
         self.purchase('vendor', 18)
