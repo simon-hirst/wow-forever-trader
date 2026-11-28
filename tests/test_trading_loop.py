@@ -267,28 +267,31 @@ class TradingLoop(unittest.TestCase):
         self.assertEqual(self.log().count('vendor: Cloth x3 not found whole in bags'), 1)
 
     def test_mailed_herbs_become_stock_for_the_post_button(self):
-        self.sim.set_items({456: dict(name='Peacebloom', vendor=10, stack=20, quality=1, sub='Herb', classID=7, subclassID=9)})
+        self.sim.set_items({456: dict(name='Peacebloom', vendor=10, stack=20, quality=1, sub='Herb', classID=7, subclassID=9),
+                            789: dict(name='Copper Ore', vendor=5, stack=20, quality=1, sub='Metal & Stone', classID=7, subclassID=7)})
         self.sim.lua.execute("""
             herbs, posted = 0, nil
-            mail={{sender='Main', items={{id=123,n=2},{id=456,n=20},{id=456,n=20}}}}
+            mail={{sender='Main', items={{id=123,n=2},{id=456,n=20},{id=456,n=20},{id=789,n=5}}}}
             function GetInboxNumItems() return #mail end
             function GetInboxHeaderInfo(i) return nil,nil,mail[i].sender,'herbs',0,0,30,1,false,false,false,true end
             function GetInboxInvoiceInfo() return nil end
             function GetInboxItem(i,a) local it=mail[i].items[a]; if it and it.n>0 then return 'x',it.id,nil,it.n end end
-            function TakeInboxItem(i,a) local it=mail[i].items[a]; if it.id==456 then herbs=herbs+it.n end; it.n=0 end
-            C_Container.GetContainerNumSlots=function(bag) return bag==0 and 2 or 0 end
+            ore=0
+            function TakeInboxItem(i,a) local it=mail[i].items[a]; if it.id==456 then herbs=herbs+it.n elseif it.id==789 then ore=ore+it.n end; it.n=0 end
+            C_Container.GetContainerNumSlots=function(bag) return bag==0 and 3 or 0 end
             C_Container.GetContainerItemInfo=function(bag,slot)
                 if slot==1 and bagqty>0 then return {itemID=123,stackCount=bagqty,hyperlink='item:123'} end
                 if slot==2 and herbs>0 then return {itemID=456,stackCount=herbs,hyperlink='item:456'} end
+                if slot==3 and ore>0 then return {itemID=789,stackCount=ore,hyperlink='item:789'} end
             end
         """)
         self.sim.g['__fire']('MAIL_SHOW')
         self.sim.run(4)
         self.assertEqual((self.sim.g['herbs'], self.sim.lua.eval('mail[1].items[1].n')), (40, 2))
         lots = self.sim.g['ForeverTraderBridgeDB'].trading['Tester-SimRealm'].lots
-        self.assertEqual([(l.id, l.n, l.route, l.cost) for l in lots.values()], [(456, 40, 'resale', 0)])
+        self.assertEqual([(l.id, l.n, l.route, l.cost) for l in lots.values()], [(456, 40, 'resale', 0), (789, 5, 'resale', 0)])
         activity = self.sim.g['ForeverTraderBridgeDB'].activity
-        self.assertEqual([(r.qty, r.total) for r in activity.values() if r.kind == 'MAIL_IN'], [(20, 0), (20, 0)])
+        self.assertEqual([(r.item_id, r.qty, r.total) for r in activity.values() if r.kind == 'MAIL_IN'], [(456, 20, 0), (456, 20, 0), (789, 5, 0)])
         self.assertIn('mail: Peacebloom x20 from Main in bags, next step AH post', self.log())
         self.sim.lua.execute("""
             C_AuctionHouse.PostCommodity=function(loc,duration,n,price)
@@ -305,6 +308,12 @@ class TradingLoop(unittest.TestCase):
         self.sim.run(2)
         self.assertEqual((self.sim.lua.eval('posted.n'), self.sim.lua.eval('posted.price')), (25, 50))
         self.assertEqual([(r.qty, r.total) for r in activity.values() if r.kind == 'AH_POST'], [(25, 1250)])
+        # Ore has no exit in this plan: the AH visit says so instead of showing nothing.
+        self.sim.g['__fire']('AUCTION_HOUSE_CLOSED')
+        self.sim.g['__fire']('AUCTION_HOUSE_SHOW')
+        self.sim.run(7)
+        self.assertIn('post: Copper Ore x5: no AH exit in plan rev 2', self.log())
+        self.assertIn("Peacebloom x15: this plan's quantity is already listed", list(self.ns.PostStatus().values()))
 
     def test_two_characters_named_wut_keep_separate_wallets_and_stock(self):
         # Forever: "Wut Bank" and "Wut The" both report UnitName "Wut"; the realm is the second

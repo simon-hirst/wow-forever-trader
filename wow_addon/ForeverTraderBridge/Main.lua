@@ -410,9 +410,14 @@ SlashCmdList.FOREVERTRADER = function(input)
             say(line)
             NS.Log('stock ' .. line)
         end
+    elseif command == 'post' then
+        for _, line in ipairs(NS.PostStatus and NS.PostStatus() or {'trading module not loaded: restart WoW'}) do
+            say(line)
+            NS.Log('post status ' .. line)
+        end
     elseif command == 'log' then
         for _, line in ipairs((ForeverTraderBridgeDB and ForeverTraderBridgeDB.log) or {}) do print(line) end
     else
-        say('/ft diag | stock | minprofit | scanstats | pagestats | faultstats | walletstream on|off | autorecover on|off | pages on|off | deadcache on|off | speed fast|normal|safe | auto [on|off] | link [on|off] | autoconfirm [on|off] | bets [on|off] | reserve <copper> | stopat <silver>|off | linktest | relaytest | testplan <id> <limit> <units> | log')
+        say('/ft diag | stock | post | minprofit | scanstats | pagestats | faultstats | walletstream on|off | autorecover on|off | pages on|off | deadcache on|off | speed fast|normal|safe | auto [on|off] | link [on|off] | autoconfirm [on|off] | bets [on|off] | reserve <copper> | stopat <silver>|off | linktest | relaytest | testplan <id> <limit> <units> | log')
     end
 end

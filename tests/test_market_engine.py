@@ -421,11 +421,13 @@ class FullPass(unittest.TestCase):
         self.assertNotIn('[2589]={p=', strategy.render_plan_lua(self.run_it()['plan'], 1, 0.25))
         self.db.execute("UPDATE items SET subclass='Herb' WHERE item_id=?", (LINEN,))
         result = self.run_it()
-        [herb] = result['plan']['herb_exits']
+        [herb] = result['plan']['mail_exits']
         self.assertEqual(herb['item_id'], LINEN)
         self.assertGreater(herb['post_units'], 0)
         self.assertIn(f'[2589]={{p={herb["target"]},q={herb["post_units"]}}}', strategy.render_plan_lua(result['plan'], 1, 0.25))
-        self.assertIn('| Linen Cloth |', result['report'].split('## Herb exits')[1])
+        self.assertIn('| Linen Cloth |', result['report'].split('## Exits for mailed herbs')[1])
+        self.db.execute("UPDATE items SET subclass='Metal & Stone' WHERE item_id=?", (LINEN,))
+        self.assertEqual([h['item_id'] for h in self.run_it()['plan']['mail_exits']], [LINEN])
 
     def test_an_unchanged_plan_keeps_its_revision(self):
         self.assertEqual(self.run_it()['rev'], 1)

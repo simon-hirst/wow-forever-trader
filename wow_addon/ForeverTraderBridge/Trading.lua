@@ -9,6 +9,7 @@ local nextTick = 0
 local lastReady
 local mailShownAt, merchantShownAt, mailFullLogged = 0, 0, false
 local merchantMissing = {}
+local postExplained, ahShownAt = false, 0
 -- Forever lists for 2, 8 or 24 hours (AUCTION_DURATION_ONE..THREE), not retail's 12/24/48.
 -- 8 hours outlasts a round of undercuts without paying the 24-hour deposit.
 local POST_DURATION = 2
@@ -107,12 +108,14 @@ local function returnSubject(subject, name)
     end
 end
 
--- Herbs the main gathers are mailed here and sold on the AH (Trade Goods, Herb).
-local function isHerb(id)
+-- What the main gathers (herbs; ore, stone and bars) is mailed here and sold on the AH.
+local MAILED_GOODS = {[9]='Herb', [7]='Metal & Stone'}
+local function isMailedGoods(id)
     local info=(C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
     if not info then return false end
     local _,_,subType,_,_,classID,subclassID=info(id)
-    return (classID==7 and subclassID==9) or subType=='Herb'
+    if classID~=7 then return false end
+    return MAILED_GOODS[subclassID]~=nil or subType=='Herb' or subType=='Metal & Stone'
 end
 
 local function readMail(index)
@@ -139,11 +142,11 @@ local function readMail(index)
             return {kind=returned and 'return' or 'buy',id=id,n=n,cost=gross,
                     link=GetInboxItemLink and GetInboxItemLink(index,1)}
         elseif not kind and canReply then
-            -- A player's mail: take only its herbs, one attachment at a time.
+            -- A player's mail: take only gathered goods, one attachment at a time.
             for a=1,tonumber(ATTACHMENTS_MAX_RECEIVE) or 12 do
-                local _,herb,_,count=GetInboxItem(index,a)
-                if herb and count and count>0 and isHerb(herb) then
-                    return {kind='herb',id=herb,n=count,attachment=a,sender=sender}
+                local _,goods,_,count=GetInboxItem(index,a)
+                if goods and count and count>0 and isMailedGoods(goods) then
+                    return {kind='mailed',id=goods,n=count,attachment=a,sender=sender}
                 end
             end
         end
@@ -180,7 +183,7 @@ local function delivered(m)
         NS.RecordTradeReceipt('AH_SELL',m.id,m.n,m.net,'confirmed','Collected auction invoice net of commission and returned deposit')
     elseif m.kind=='return' then
         NS.Log('mail: '..label(m.id,m.n)..' came back unsold')
-    elseif m.kind=='herb' then
+    elseif m.kind=='mailed' then
         local lot
         for _,l in ipairs(s.lots) do
             if l.id==m.id and l.mailed then lot=l break end
@@ -252,8 +255,8 @@ local function mailTick()
         local m=pendingMail
         local changed=(m.kind=='sale' and GetMoney()-m.before==m.money)
             or (m.kind~='sale' and bagCount(m.id)-m.before==m.n)
-        -- A herb mail can hold several identical stacks, so its own bag gain is the evidence.
-        if changed and (m.kind=='herb' or copies(m)<m.copies) then
+        -- A player's mail can hold several identical stacks, so its own bag gain is the evidence.
+        if changed and (m.kind=='mailed' or copies(m)<m.copies) then
             pendingMail=nil
             delivered(m)
             pruneStock()
@@ -275,7 +278,7 @@ local function mailTick()
             if m.kind=='sale' then take=TakeInboxMoney else take=TakeInboxItem end
             if not take then return end
             m.before=m.kind=='sale' and GetMoney() or bagCount(m.id)
-            m.copies,m.at=m.kind~='herb' and copies(m) or 0,GetTime()
+            m.copies,m.at=m.kind~='mailed' and copies(m) or 0,GetTime()
             pendingMail=m
             NS.Log('mail: taking '..m.kind..' '..label(m.id,m.n))
             if m.kind=='sale' then take(i) else take(i,m.attachment or 1) end
@@ -404,6 +407,35 @@ local function candidate()
     end
 end
 
+-- Why each unposted resale lot has no Post button, for the log and /ft post.
+function NS.PostStatus()
+    local s,lines=stock(),{}
+    if not NS.AuctionHouseOpen then lines[#lines+1]='auction house closed' end
+    if not NS.Settings().auto then lines[#lines+1]='auto is off (/ft auto on)' end
+    if not NS.Plan.expires or NS.Now()>NS.Plan.expires then
+        lines[#lines+1]='plan rev '..tostring(NS.Plan.rev)..' expired; it renews after the next full listing'
+    end
+    if not ItemLocation or not AH.PostCommodity or not AH.CalculateCommodityDeposit then
+        lines[#lines+1]='posting API missing: ItemLocation '..tostring(ItemLocation~=nil)..', PostCommodity '..
+            tostring(AH.PostCommodity~=nil)..', CalculateCommodityDeposit '..tostring(AH.CalculateCommodityDeposit~=nil)
+    end
+    if pausePost then lines[#lines+1]='posting paused until the AH is reopened' end
+    for _,lot in ipairs(s.lots) do
+        if lot.n>0 and lot.route=='resale' then
+            local exit=NS.Plan.exits and NS.Plan.exits[lot.id]
+            local bag,_,info=findSlot(lot)
+            local left=exit and exit.q-((s.posted or {})[lot.id] or 0)
+            local why=not exit and ('no AH exit in plan rev '..tostring(NS.Plan.rev)..' (thin or stale demand)')
+                or not bag and 'not found in bags'
+                or left<=0 and 'this plan\'s quantity is already listed'
+                or ('ready: '..math.min(lot.n,info.stackCount,left)..' @ '..NS.Snipe.Coin(exit.p))
+            lines[#lines+1]=label(lot.id,lot.n)..': '..why
+        end
+    end
+    if #lines==0 then lines[1]='no resale stock to post' end
+    return lines
+end
+
 local function postClick()
     if not NS.AuctionHouseOpen or pausePost or not NS.Settings().auto then return end
     if post and post.warning then
@@ -457,6 +489,16 @@ local function postTick()
     if not c then
         lastReady=nil
         if button then button:Hide() end
+        -- Once per visit, say why held resale stock has no Post button.
+        if not postExplained and NS.AuctionHouseOpen and GetTime()-ahShownAt>5 then
+            postExplained=true
+            for _,lot in ipairs(stock().lots) do
+                if lot.n>0 and lot.route=='resale' then
+                    for _,line in ipairs(NS.PostStatus()) do NS.Log('post: '..line) end
+                    break
+                end
+            end
+        end
         return
     end
     local ready=table.concat({tostring(c.lot.id),tostring(c.n),tostring(c.p),tostring(post and true)},'|')
@@ -541,7 +583,7 @@ f:SetScript('OnEvent',function(_,event,...)
     elseif event=='AUCTION_HOUSE_SHOW' then
         closeMail(true)
         closeMerchant()
-        pausePost=false
+        pausePost,postExplained,ahShownAt=false,false,GetTime()
     elseif event=='AUCTION_HOUSE_CLOSED' then
         if post then postTick() end
         -- The server still required its second press when this visit ended.
