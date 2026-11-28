@@ -42,6 +42,19 @@ class ResaleCalibration(unittest.TestCase):
                              (5, 2, 1, 2, 190, 2))
             self.assertEqual(store.ledger()['holdings_qty'], 0)
 
+    def test_mailed_in_herbs_cost_nothing_so_their_sales_are_all_profit(self):
+        from trader import strategy
+        with tempfile.TemporaryDirectory() as tmp, MarketStore(Path(tmp)) as store:
+            strategy.ensure_schema(store.db)
+            ts = 1795870000
+            store.ingest_activity({'activity': [parse_live_receipt(f'FTREC1|1|{ts}|Trader-Realm|MAIL_IN|456|40|0|confirmed'),
+                                                parse_live_receipt(f'FTREC1|2|{ts+9}|Trader-Realm|AH_SELL|456|25|1188|confirmed')]})
+            ledger = store.ledger()
+            self.assertEqual((ledger['realized'], ledger['holdings_qty'], ledger['holding_cost']), (1188, 15, 0))
+            self.assertEqual(strategy.resale_positions(store.db)[0], {})
+            with self.assertRaises(ValueError):
+                parse_live_receipt(f'FTREC1|3|{ts}|Trader-Realm|AH_BUY|456|1|0|confirmed')
+
 
 @unittest.skipUnless(HAVE_LUA, 'needs lupa')
 class TradingLoop(unittest.TestCase):
@@ -244,6 +257,46 @@ class TradingLoop(unittest.TestCase):
         self.sim.g['__fire']('MERCHANT_SHOW')
         self.sim.run(3)
         self.assertEqual(self.log().count('vendor: Cloth x3 not found whole in bags'), 1)
+
+    def test_mailed_herbs_become_stock_for_the_post_button(self):
+        self.sim.set_items({456: dict(name='Peacebloom', vendor=10, stack=20, quality=1, sub='Herb', classID=7, subclassID=9)})
+        self.sim.lua.execute("""
+            herbs, posted = 0, nil
+            mail={{sender='Main', items={{id=123,n=2},{id=456,n=20},{id=456,n=20}}}}
+            function GetInboxNumItems() return #mail end
+            function GetInboxHeaderInfo(i) return nil,nil,mail[i].sender,'herbs',0,0,30,1,false,false,false,true end
+            function GetInboxInvoiceInfo() return nil end
+            function GetInboxItem(i,a) local it=mail[i].items[a]; if it and it.n>0 then return 'x',it.id,nil,it.n end end
+            function TakeInboxItem(i,a) local it=mail[i].items[a]; if it.id==456 then herbs=herbs+it.n end; it.n=0 end
+            C_Container.GetContainerNumSlots=function(bag) return bag==0 and 2 or 0 end
+            C_Container.GetContainerItemInfo=function(bag,slot)
+                if slot==1 and bagqty>0 then return {itemID=123,stackCount=bagqty,hyperlink='item:123'} end
+                if slot==2 and herbs>0 then return {itemID=456,stackCount=herbs,hyperlink='item:456'} end
+            end
+        """)
+        self.sim.g['__fire']('MAIL_SHOW')
+        self.sim.run(4)
+        self.assertEqual((self.sim.g['herbs'], self.sim.lua.eval('mail[1].items[1].n')), (40, 2))
+        lots = self.sim.g['ForeverTraderBridgeDB'].trading['Tester-SimRealm'].lots
+        self.assertEqual([(l.id, l.n, l.route, l.cost) for l in lots.values()], [(456, 40, 'resale', 0)])
+        activity = self.sim.g['ForeverTraderBridgeDB'].activity
+        self.assertEqual([(r.qty, r.total) for r in activity.values() if r.kind == 'MAIL_IN'], [(20, 0), (20, 0)])
+        self.assertIn('mail: Peacebloom x20 from Main in bags, next step AH post', self.log())
+        self.sim.lua.execute("""
+            C_AuctionHouse.PostCommodity=function(loc,duration,n,price)
+                assert(__hardware and duration==2)
+                posted={n=n,price=price}; herbs=herbs-n
+                __fire('AUCTION_HOUSE_AUCTION_CREATED')
+                return false
+            end
+            ForeverTrader_ReceivePlan({rev=2,ts=GetServerTime(),expires=GetServerTime()+900,items={},exits={[456]={p=50,q=25}}})
+            __fire('AUCTION_HOUSE_SHOW')
+        """)
+        self.sim.run(1)
+        self.sim.lua.execute("__press(function() ForeverTraderPostButton:Click() end)")
+        self.sim.run(2)
+        self.assertEqual((self.sim.lua.eval('posted.n'), self.sim.lua.eval('posted.price')), (25, 50))
+        self.assertEqual([(r.qty, r.total) for r in activity.values() if r.kind == 'AH_POST'], [(25, 1250)])
 
     def test_stock_status_lists_managed_lots_and_log_explains_steps(self):
         self.assertEqual(list(self.ns.TradingStatus().values()), ['no managed stock on this character'])

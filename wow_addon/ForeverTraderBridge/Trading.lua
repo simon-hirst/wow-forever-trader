@@ -105,8 +105,16 @@ local function returnSubject(subject, name)
     end
 end
 
+-- Herbs the main gathers are mailed here and sold on the AH (Trade Goods, Herb).
+local function isHerb(id)
+    local info=(C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
+    if not info then return false end
+    local _,_,subType,_,_,classID,subclassID=info(id)
+    return (classID==7 and subclassID==9) or subType=='Herb'
+end
+
 local function readMail(index)
-    local _,_,_,subject,money,cod,_,attachments,_,_,_,canReply=GetInboxHeaderInfo(index)
+    local _,_,sender,subject,money,cod,_,attachments,_,_,_,canReply=GetInboxHeaderInfo(index)
     if not subject or (cod or 0)>0 then return end
     local kind,name,_,bid,buyout,deposit,cut,_,_,_,quantity=GetInboxInvoiceInfo(index)
     local gross=(bid and bid>0) and bid or buyout
@@ -123,11 +131,19 @@ local function readMail(index)
         if id then return {kind='sale',id=id,n=quantity,money=money,net=gross-cut,refund=deposit} end
     elseif attachments and attachments~=0 and GetInboxItem then
         local item,id,_,n=GetInboxItem(index,1)
-        if not id or not n or n<1 then return end
-        local returned=not canReply and item and returnSubject(subject,item)
+        local returned=id and n and n>0 and not canReply and item and returnSubject(subject,item)
+        if (not id or not n or n<1) and kind then return end
         if kind=='buyer' or returned then
             return {kind=returned and 'return' or 'buy',id=id,n=n,cost=gross,
                     link=GetInboxItemLink and GetInboxItemLink(index,1)}
+        elseif not kind and canReply then
+            -- A player's mail: take only its herbs, one attachment at a time.
+            for a=1,tonumber(ATTACHMENTS_MAX_RECEIVE) or 12 do
+                local _,herb,_,count=GetInboxItem(index,a)
+                if herb and count and count>0 and isHerb(herb) then
+                    return {kind='herb',id=herb,n=count,attachment=a,sender=sender}
+                end
+            end
         end
     end
 end
@@ -162,6 +178,19 @@ local function delivered(m)
         NS.RecordTradeReceipt('AH_SELL',m.id,m.n,m.net,'confirmed','Collected auction invoice net of commission and returned deposit')
     elseif m.kind=='return' then
         NS.Log('mail: '..label(m.id,m.n)..' came back unsold')
+    elseif m.kind=='herb' then
+        local lot
+        for _,l in ipairs(s.lots) do
+            if l.id==m.id and l.mailed then lot=l break end
+        end
+        if lot then
+            lot.n,lot.units=lot.n+m.n,lot.units+m.n
+        else
+            s.lots[#s.lots+1]={id=m.id,n=m.n,route='resale',cost=0,units=m.n,listed=0,mailed=true,name=NS.GetItemInfo(m.id)}
+        end
+        -- No purchase: a zero-cost receipt, so every copper of the sale counts as realised.
+        NS.RecordTradeReceipt('MAIL_IN',m.id,m.n,0,'confirmed','Mailed in for sale on the AH')
+        NS.Log('mail: '..label(m.id,m.n)..' from '..tostring(m.sender)..' in bags, next step AH post')
     elseif m.kind=='buy' then
         local matched
         for i,o in ipairs(s.waiting) do
@@ -221,7 +250,8 @@ local function mailTick()
         local m=pendingMail
         local changed=(m.kind=='sale' and GetMoney()-m.before==m.money)
             or (m.kind~='sale' and bagCount(m.id)-m.before==m.n)
-        if changed and copies(m)<m.copies then
+        -- A herb mail can hold several identical stacks, so its own bag gain is the evidence.
+        if changed and (m.kind=='herb' or copies(m)<m.copies) then
             pendingMail=nil
             delivered(m)
             pruneStock()
@@ -243,10 +273,10 @@ local function mailTick()
             if m.kind=='sale' then take=TakeInboxMoney else take=TakeInboxItem end
             if not take then return end
             m.before=m.kind=='sale' and GetMoney() or bagCount(m.id)
-            m.copies,m.at=copies(m),GetTime()
+            m.copies,m.at=m.kind~='herb' and copies(m) or 0,GetTime()
             pendingMail=m
             NS.Log('mail: taking '..m.kind..' '..label(m.id,m.n))
-            if m.kind=='sale' then take(i) else take(i,1) end
+            if m.kind=='sale' then take(i) else take(i,m.attachment or 1) end
             return
         end
     end

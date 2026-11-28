@@ -123,13 +123,14 @@ def parse_bridge(path: Path) -> dict:
             kind=str(raw.get('kind',''))
             status=str(raw.get('status','review'))
             if not uid.isdigit() or int(uid)<=0 or not character:continue
-            if kind not in ('AH_BUY','AH_SELL','AH_DEPOSIT_LOST','AH_POST','AH_RETURN','VENDOR_SELL','VENDOR_MONEY'):continue
+            if kind not in ('AH_BUY','AH_SELL','AH_DEPOSIT_LOST','AH_POST','AH_RETURN','MAIL_IN','VENDOR_SELL','VENDOR_MONEY'):continue
             if status not in ('confirmed','review'):continue
             ts=int(raw.get('ts',0));item_id=int(raw.get('item_id',0))
             qty=int(raw.get('qty',0));total=int(raw.get('total',0))
             if not 0<ts<4102444800 or not 0<=item_id<=10_000_000:continue
             if not 0<=qty<=100000 or not 0<=total<=10_000_000_000:continue
-            if status=='confirmed' and (item_id<=0 or qty<=0 or total<=0):continue
+            # Mailed-in stock (the main's herbs) arrives without a purchase, so at zero cost.
+            if status=='confirmed' and (item_id<=0 or qty<=0 or total<0 or (total==0 and kind!='MAIL_IN')):continue
             activity.append(dict(uid=uid,character=character,kind=kind,status=status,
                                  item_id=str(item_id),qty=qty,total=total,ts=ts,
                                  note=str(raw.get('note',''))[:300]))
@@ -193,15 +194,17 @@ def parse_live_receipt(line: str) -> dict:
     _,uid,ts,char,kind,item_id,qty,total,status=parts
     if not uid.isdigit() or int(uid)<=0 or len(uid)>32:raise ValueError('Invalid event UID')
     if not char or len(char)>120 or '\n' in char:raise ValueError('Invalid character')
-    if kind not in ('AH_BUY','AH_SELL','AH_DEPOSIT_LOST','AH_POST','AH_RETURN','VENDOR_SELL') or status!='confirmed':
+    if kind not in ('AH_BUY','AH_SELL','AH_DEPOSIT_LOST','AH_POST','AH_RETURN','MAIL_IN','VENDOR_SELL') or status!='confirmed':
         raise ValueError('Unverified receipt cannot become an automatic trade')
     ts=int(ts);item_id=int(item_id);qty=int(qty);total=int(total)
-    if not 1600000000<ts<4102444800 or not 0<item_id<=10_000_000 or not 0<qty<=100000 or not 0<total<=10**10:
+    free=kind=='MAIL_IN'
+    if not 1600000000<ts<4102444800 or not 0<item_id<=10_000_000 or not 0<qty<=100000 or not (0 if free else 1)<=total<=10**10:
         raise ValueError('Invalid trade receipt')
     if kind=='VENDOR_SELL' and total%qty:
         raise ValueError('Vendor receipt payout must divide evenly')
     return {'uid':uid,'ts':ts,'character':char,'kind':kind,'item_id':str(item_id),
             'qty':qty,'total':total,'status':'confirmed',
             'note':({'AH_SELL':'Collected AH invoice (net proceeds)', 'AH_DEPOSIT_LOST':'Matched deposit on returned auction',
-                     'AH_POST':'Listed on the AH (value at list price)', 'AH_RETURN':'Listing came back unsold (value at list price)'}.get(
+                     'AH_POST':'Listed on the AH (value at list price)', 'AH_RETURN':'Listing came back unsold (value at list price)',
+                     'MAIL_IN':'Mailed in for sale on the AH (zero cost)'}.get(
                 kind,'Live-confirmed by in-game purchase/merchant evidence'))}

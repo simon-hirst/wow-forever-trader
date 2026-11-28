@@ -154,6 +154,24 @@ def position_exits(holdings, views, metrics, now):
     return sorted(result, key=lambda r: (priority[r['action']], -r['cost'], r['item_id']))
 
 
+def herb_exits(db, views, metrics, now) -> list[dict]:
+    """AH prices for herbs, which the main mails to the trading character. They arrive without a
+    purchase, so they get an exit whenever demand is fresh, held or not."""
+    herbs = {item for item, in db.execute("SELECT item_id FROM items WHERE subclass='Herb'")}
+    rows = []
+    for v in views:
+        m = metrics.get(v.item_id)
+        if v.item_id not in herbs or not m or v.stack <= 1 or now - v.times[-1] > quant.MAX_BOOK_AGE \
+                or now - m.latest_sale > quant.MAX_DEMAND_AGE:
+            continue
+        target, ahead, flow = quant.exit_plan(v, m)
+        units = max(0, int(flow * quant.LIQUIDITY_HORIZON_HOURS - ahead))
+        if target > 0 and units > 0 and quant.auction_net(target) > v.vendor:
+            rows.append({'item_id': v.item_id, 'name': v.name, 'target': target, 'post_units': units,
+                         'ahead': ahead, 'per_hour': round(flow, 1)})
+    return sorted(rows, key=lambda r: -r['target'] * r['post_units'])
+
+
 def score_past_calls(db, now: int) -> dict:
     """The first order per item per day, checked against what the ask then did."""
     since = now - HISTORY_DAYS * quant.DAY
@@ -198,8 +216,10 @@ def render_plan_lua(plan: dict, rev: int, spec: float) -> str:
     entries = quant.plan_items_for_game(plan)
     body = ','.join(f'[{item}]={{l={e["l"]},q={e["q"]},t={e["t"]},f={e["f"]},g="{e["g"]}",e={e["e"]},d={e["d"]},h={e["h"]}}}'
                     for item, e in sorted(entries.items()))
-    exits = ','.join(f'[{p["item_id"]}]={{p={p["target"]},q={p["post_units"]}}}'
-                     for p in plan.get('positions', []) if p['action'] in ('LIST', 'EXIT AH') and p['post_units'] > 0)
+    held = {p['item_id']: p for p in plan.get('positions', []) if p['action'] in ('LIST', 'EXIT AH') and p['post_units'] > 0}
+    # Bought positions keep their own exit; mailed herbs use the market's.
+    sell = {**{h['item_id']: h for h in plan.get('herb_exits', [])}, **held}
+    exits = ','.join(f'[{item}]={{p={p["target"]},q={p["post_units"]}}}' for item, p in sorted(sell.items()))
     expires = plan.get('expires', plan['now'] + quant.MAX_BOOK_AGE)
     return (f'ForeverTrader_ReceivePlan({{rev={rev},ts={plan["now"]},expires={expires},'
             f'reserve={plan["reserve"]},spec={spec:g},setup={int(plan.get("trading_setup",0))},exits={{{exits}}},items={{{body}}}}})\n')
@@ -310,6 +330,13 @@ def render_report(plan: dict, rev: int, link: dict | None = None) -> str:
                   for e in cal]
     else:
         lines.append('No resale posts yet. With bets on, bought resale lots are offered on the Post button at the AH.')
+    herbs = plan.get('herb_exits') or []
+    lines += ['', '## Herb exits', 'Prices the Post button uses for herbs mailed to the trading character.']
+    if herbs:
+        lines += ['', '| Herb | List at | Units the market takes in 6h | Units ahead | Sold per hour |', '| --- | ---: | ---: | ---: | ---: |']
+        lines += [f'| {h["name"]} | {h["target"]}c | {h["post_units"]} | {h["ahead"]} | {h["per_hour"]} |' for h in herbs[:25]]
+    else:
+        lines.append('No herb has fresh enough demand for an exit right now.')
     lines += ['', '## Orders', '| Action | Item | Ask | Pay up to | List at | Max units | Now | Est. net | Est. copper/day | Grade |',
               '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |']
     for c in plan['calls']:
@@ -328,7 +355,7 @@ def plan_to_json(plan: dict, rev: int) -> str:
                                         'now_cost', 'margin', 'ev_day', 'fill_hours', 'fill_chance', 'sold_per_hour', 'units', 'grade', 'why')}
             for c in plan['calls']]
     keys = ('now', 'expires', 'cash', 'reserve', 'summary', 'scoring', 'positions', 'ah_realized',
-            'resale_budget', 'resale_exposure', 'resale_committed', 'calibration')
+            'resale_budget', 'resale_exposure', 'resale_committed', 'calibration', 'herb_exits')
     return json.dumps({'rev': rev, **{k: plan[k] for k in keys}, 'calls': rows}, indent=1)
 
 
@@ -352,6 +379,7 @@ def run_analysis(db, data_dir: Path, cash: int, reserve: int, spec: float = 0.25
     plan['positions'] = position_exits(holdings, views, plan['metrics'], now)
     plan['ah_realized'] = ah_realized
     plan['calibration'] = resale_calibration(db)
+    plan['herb_exits'] = herb_exits(db, views, plan['metrics'], now)
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='preferences'").fetchone():
         setup = db.execute("SELECT value FROM preferences WHERE key='trading_setup'").fetchone()
         plan['trading_setup'] = int(setup[0]) if setup and setup[0].isdigit() else 0

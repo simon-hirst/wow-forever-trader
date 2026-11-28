@@ -270,7 +270,7 @@ C_Item = {
     end,
     GetItemInfoInstant = function(arg)
         local i = lookup(arg)
-        if i then return i.id, i.class or 'Trade Goods', i.sub or 'Cloth', i.slot or '', 134400, 7, 0 end
+        if i then return i.id, i.class or 'Trade Goods', i.sub or 'Cloth', i.slot or '', 134400, i.classID or 7, i.subclassID or 0 end
     end,
     IsItemDataCachedByID = function(id) return __items[id] ~= nil end,
     RequestLoadItemDataByID = noop,

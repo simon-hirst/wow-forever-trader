@@ -259,7 +259,7 @@ class MarketStore:
                     (uid,row['character'],row['ts'],row['kind'],row['item_id'],row['qty'],
                      row['total'],row['status'],row['note']))
                 new_events+=1
-                if row['status']=='confirmed' and row['kind'] in ('AH_BUY','AH_SELL','VENDOR_SELL'):
+                if row['status']=='confirmed' and row['kind'] in ('AH_BUY','AH_SELL','VENDOR_SELL','MAIL_IN'):
                     self._apply_confirmed_auto(row)
                     confirmed+=1
             for change in payload.get('wallet_changes',[]):
@@ -280,10 +280,10 @@ class MarketStore:
         return dict(new_events=new_events,confirmed=confirmed,wallets=wallets_updated,wallet_changes=wallet_changes)
 
     def _apply_confirmed_auto(self,row):
-        kind=row['kind'];side='BUY' if kind=='AH_BUY' else 'SELL'
-        channel='VENDOR' if kind=='VENDOR_SELL' else 'AH'
+        kind=row['kind'];side='BUY' if kind in ('AH_BUY','MAIL_IN') else 'SELL'
+        channel={'VENDOR_SELL':'VENDOR','MAIL_IN':'MAIL'}.get(kind,'AH')
         qty=int(row['qty']);total=int(row['total'])
-        if qty<=0 or total<=0:raise ValueError('Auto receipt requires positive qty and amount')
+        if qty<=0 or total<0 or (total==0 and kind!='MAIL_IN'):raise ValueError('Auto receipt requires positive qty and amount')
         unit,remainder=divmod(total,qty)
         if kind=='AH_SELL':
             # The sale invoice already excludes the AH cut and returned deposit.
