@@ -129,7 +129,7 @@ def confirmed_vendor_pnl(db, since=None):
     rows = db.execute("""
         SELECT time,character,kind,item_id,qty,total
         FROM automatic_events
-        WHERE status='confirmed' AND kind IN ('AH_BUY','VENDOR_SELL')
+        WHERE status='confirmed' AND kind IN ('AH_BUY','AH_SELL','VENDOR_SELL')
           AND CAST(item_id AS INTEGER)>0 AND qty>0 AND total>0
         ORDER BY time,CAST(uid AS INTEGER)
     """).fetchall()
@@ -142,7 +142,7 @@ def confirmed_vendor_pnl(db, since=None):
             holdings[key].append([int(qty), int(total)])
             buy_receipts += 1
             continue
-        sale_receipts += 1
+        sale_receipts += int(kind == 'VENDOR_SELL')
         remaining = int(qty)
         for lot in holdings[key]:
             if remaining <= 0:
@@ -156,10 +156,10 @@ def confirmed_vendor_pnl(db, since=None):
             lot[0] -= matched
             lot[1] -= allocated
             remaining -= matched
-            if since is None or ts >= since:
+            if kind == 'VENDOR_SELL' and (since is None or ts >= since):
                 matched_qty += matched
                 realised += revenue - allocated
-        if since is None or ts >= since:
+        if kind == 'VENDOR_SELL' and (since is None or ts >= since):
             unmatched_qty += remaining
     return dict(realised=realised, matched_qty=matched_qty, unmatched_qty=unmatched_qty,
                 confirmed_buys=buy_receipts, confirmed_sales=sale_receipts,
@@ -179,7 +179,7 @@ def vendor_sales(db, limit=200):
         FROM automatic_events e
         LEFT JOIN names n ON n.item_id=e.item_id
         LEFT JOIN items i ON i.item_id=CAST(e.item_id AS INTEGER)
-        WHERE e.kind IN ('AH_BUY','VENDOR_SELL','VENDOR_MONEY')
+        WHERE e.kind IN ('AH_BUY','AH_SELL','VENDOR_SELL','VENDOR_MONEY')
         ORDER BY e.time,CAST(e.uid AS INTEGER)
     """).fetchall()
     holdings=defaultdict(deque)
@@ -194,7 +194,7 @@ def vendor_sales(db, limit=200):
         if kind == 'VENDOR_MONEY':
             results.append((uid,ts,char,'Unattributed merchant cash',0,total,0,None,'REVIEW'))
             continue
-        if status != 'confirmed' or qty<=0 or total<=0 or total%qty:
+        if status != 'confirmed' or qty<=0 or total<=0 or (kind=='VENDOR_SELL' and total%qty):
             results.append((uid,ts,char,name,qty,total,0,None,'REVIEW'))
             continue
         remaining,matched,cost=qty,0,0
@@ -208,6 +208,8 @@ def vendor_sales(db, limit=200):
             cost+=allocated
             remaining-=take
             matched+=take
+        if kind == 'AH_SELL':
+            continue
         # Count only profit from matched units, not the whole sale
         # when the initial purchase cost was never captured.
         profit=(total//qty)*matched-cost if matched else None

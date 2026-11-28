@@ -128,7 +128,18 @@ end
 local PHASE_NAMES = {}
 for name, value in pairs(PHASE) do PHASE_NAMES[value] = name end
 
+local function releaseAuxQuoteSetting()
+    if S.auxQuoteSetting then
+        S.auxQuoteSetting.buy_confirm = false
+        S.auxQuoteSetting = nil
+    end
+end
+local logout = CreateFrame('Frame')
+NS.Listen(logout,'PLAYER_LOGOUT')
+logout:SetScript('OnEvent',releaseAuxQuoteSetting)
+
 local function setPhase(phase)
+    if S.phase == PHASE.QUOTING and phase ~= PHASE.QUOTING then releaseAuxQuoteSetting() end
     if S.phase ~= phase then
         S.phase = phase
         S.phaseAt = GetTime()
@@ -205,19 +216,19 @@ function Snipe.Size(deal, money, reserve, specFraction, planEntry, held)
     local free = money - reserve
     if free <= 0 then return 0, 0, 0 end
     local isVendor = deal.deal_reason == 'vendor'
+    if not isVendor and (deal.deal_reason ~= 'plan' or not planEntry or (not deal.commodity and not planEntry.test)) then
+        return 0, 0, 0
+    end
     local budget = isVendor and free or floor(free * specFraction)
     local vendor = deal.deal_vendor or 0
-
-    local function unitProfit(price)
-        if isVendor then return vendor - price end
-        if planEntry and planEntry.t > 0 then return floor(planEntry.t * 0.95) - price end
-        return deal.deal_profit or 0
-    end
+    local limit = isVendor and vendor - 1 or planEntry.l
+    local expected = isVendor and vendor or (planEntry.e or floor(planEntry.t * 0.95))
+    local deposit = isVendor and 0 or (planEntry.d or 0)
 
     if not deal.commodity then
         local cost = deal.buyout_price or 0
-        if cost <= 0 or cost > budget then return 0, 0, 0 end
         local count = deal.count or 1
+        if cost <= 0 or cost > budget or cost > count * limit then return 0, 0, 0 end
         return count, cost, (deal.deal_profit or 0) * count
     end
 
@@ -230,13 +241,14 @@ function Snipe.Size(deal, money, reserve, specFraction, planEntry, held)
     for _, tier in ipairs(deal.deal_tiers or {deal}) do
         local price = ceil(tier.commodity_unit_price or tier.unit_buyout_price or 0)
         local available = tier.count or 0
+        if price > limit then break end
         if price > 0 and available > 0 and n < cap then
-            local take = min(available, cap - n, floor(budget / price))
+            local take = min(available, cap - n, floor(budget / (price + deposit)))
             if take <= 0 then break end
             n = n + take
             cost = cost + take * price
-            budget = budget - take * price
-            profit = profit + take * unitProfit(price)
+            budget = budget - take * (price + deposit)
+            profit = profit + take * (expected - price)
         end
     end
     return n, cost, profit
@@ -244,6 +256,7 @@ end
 
 local function sizeNow(deal)
     local settings = NS.Settings()
+    if not settings.bets and deal.deal_reason ~= 'vendor' then return 0, 0, 0 end
     local reserve = NS.EffectiveReserve()
     local spec = NS.Plan.spec or settings.spec
     return Snipe.Size(deal, GetMoney(), reserve, spec, NS.Plan.For(deal.item_id), Snipe.Held(deal.item_id))
@@ -251,7 +264,7 @@ end
 
 local function chooseDeal()
     local env = NS.Aux.env
-    local best, score
+    local best, score, bestVendor
     local now = GetTime()
     local betsOn = NS.Settings().bets
     for _, deal in ipairs(env.deals or {}) do
@@ -264,8 +277,11 @@ local function chooseDeal()
                 deal.ft_browse_price or deal.buyout_price or deal.unit_buyout_price,
                 deal.ft_browse_qty) then
             local n, _, profit = sizeNow(deal)
-            if n > 0 and (not best or profit > score) then
-                best, score = deal, profit
+            local vendor = deal.deal_reason == 'vendor'
+            local entry = NS.Plan.For(deal.item_id)
+            local rate = profit / (vendor and 1 or math.max(1, entry and entry.h or 0))
+            if n > 0 and (not best or (vendor and not bestVendor) or (vendor == bestVendor and rate > score)) then
+                best, score, bestVendor = deal, rate, vendor
             end
         end
     end
@@ -299,6 +315,9 @@ local function selectDeal(deal)
     local env = NS.Aux.env
     env.update_deals()
     if NS.Aux.ClearCachedRefresh then NS.Aux.ClearCachedRefresh(deal) end
+    -- Newer aux may reuse a recent search when selecting. The trader needs
+    -- a fresh selection response before arming its hardware button.
+    deal.deal_read_at = nil
     env.listing:SetSelectedRecord(deal)
     -- Runs aux's live re-read of the item now, so nothing stale can be bought.
     env.update_selection()
@@ -493,9 +512,15 @@ local function tickQuoting()
 end
 
 local function confirmNow()
+    if S.managedOffer and S.quote then S.managedOffer.cost=S.quote end
     S.confirmedAt = GetTime()
     setPhase(PHASE.BUYING)
     NS.Aux.buyBar.primary_click()
+end
+
+local function validQuote()
+    local qty, cost = sizeNow(S.deal)
+    return qty >= S.n and (S.quote or S.cost or 0) <= math.min(cost, S.cost)
 end
 
 local function tickConfirming()
@@ -512,7 +537,7 @@ local function tickConfirming()
     -- Another purchase or external spend may have reduced the wallet since
     -- the offer was prepared. Never submit a commodity confirmation that
     -- could cross the protected bankroll floor.
-    if GetMoney() - (S.quote or S.cost or 0) < NS.StopFloorCopper() then
+    if not validQuote() then
         bar.other_input.escape(bar.other_input)
         finish(PHASE.LOST, 'Not enough free cash')
         return
@@ -647,6 +672,9 @@ function Snipe.Tick()
         local deal = S.deal
         if deal.deal_gone then
             finish(PHASE.LOST, 'Sold before you could buy it')
+        elseif deal.deal_reason ~= 'vendor' and (not NS.Plan.For(deal.item_id) or not NS.Settings().bets) then
+            letGo()
+            finishIdle()
         elseif GetTime() - S.readyAt > READY_TTL then
             completeAttempt('EXPIRED')
             skip(deal)
@@ -683,21 +711,29 @@ function Snipe.Press(source)
         if GetTime() < (S.armedAt or 0) then return end
         if S.perf and not S.perf.pressAt then S.perf.pressAt = GetTime() end
         -- The wallet can change between the offer and the press.
-        local n = sizeNow(deal)
-        if n ~= S.n then
+        local n, cost = sizeNow(deal)
+        if n ~= S.n or cost ~= S.cost then
             S.qtySetAt = nil
             setPhase(PHASE.PREPARE)
             return
         end
+        S.managedOffer=NS.RememberOffer(deal, S.n, S.cost)
         S.quote, S.boughtEvent, S.failedEvent = nil, nil, nil
         if deal.commodity then
+            -- Newer aux can auto-submit as soon as its quote arrives. Ask it
+            -- to expose that quote so our wallet and plan checks run first.
+            local settings = NS.Aux.module.account_data
+            if settings.buy_confirm == false then
+                S.auxQuoteSetting = settings
+                settings.buy_confirm = true
+            end
             setPhase(PHASE.QUOTING)
         else
             setPhase(PHASE.BUYING)
         end
         NS.Aux.buyBar.primary_click()
     elseif phase == PHASE.CONFIRMING and not NS.Settings().autoConfirm then
-        if NS.WalletFloorReached() or GetMoney() - (S.quote or S.cost or 0) < NS.StopFloorCopper() then
+        if NS.WalletFloorReached() or not validQuote() then
             finish(PHASE.LOST, 'Not enough free cash')
             return
         end

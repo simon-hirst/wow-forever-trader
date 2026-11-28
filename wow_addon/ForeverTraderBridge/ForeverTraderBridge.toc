@@ -10,4 +10,5 @@ Market.lua
 Plan.lua
 SniperAdapter.lua
 Snipe.lua
+Trading.lua
 Main.lua

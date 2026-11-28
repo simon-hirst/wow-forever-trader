@@ -142,6 +142,8 @@ def parse_state(payload: bytes) -> dict:
         # Added in 0.4.0's first live session; older addons send 12 fields.
         'reason': REASON_NAMES.get(values[12], '') if len(values) > 12 else '',
         'percent': values[13] if len(values) > 13 else 0,
+        'wallet_floor': values[14] if len(values) > 14 else None,
+        'resale_enabled': bool(values[15]) if len(values) > 15 else None,
     }
 
 

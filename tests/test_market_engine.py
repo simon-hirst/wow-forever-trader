@@ -192,6 +192,31 @@ class Engine(unittest.TestCase):
         c = quant.evaluate_item(v, T0, 5000)
         self.assertEqual(c.action, 'AVOID')
 
+    def test_a_persistent_drop_is_rejected_even_with_ordinary_supply(self):
+        v = view([(35, 5), (80, 100)], sold_per_hour=60, hours=4, price=80)
+        v.robust[:-2] = [100] * (len(v.robust) - 2)
+        self.assertEqual(quant.evaluate_item(v, T0, 5000).action, 'AVOID')
+
+    def test_unrealistic_asks_do_not_set_the_resale_target(self):
+        v = view([(10, 4), (100, 1000)], sold_per_hour=120, price=25)
+        v.robust = [100] * len(v.times)
+        c = quant.evaluate_item(v, T0, 5000)
+        self.assertEqual(c.action, 'BUY NOW')
+        self.assertLessEqual(c.target, 25)
+
+    def test_old_depth_cannot_fund_a_resale(self):
+        v = view([(10, 4), (30, 1000)], sold_per_hour=120, price=30)
+        plan = quant.build_plan([v], 5000, 500, T0 + quant.MAX_BOOK_AGE + 1)
+        self.assertEqual(quant.plan_items_for_game(plan), {})
+
+    def test_funds_limits_and_deposits_after_deducting_open_stock(self):
+        views = [view([(100, 500)], price=100, sold_per_hour=200, item=i) for i in range(5)]
+        plan = quant.build_plan(views, 5000, 500, T0, spec=.25, holdings={0: {'cost': 800}})
+        orders = quant.plan_items_for_game(plan)
+        self.assertTrue(orders)
+        self.assertNotIn(0, orders)
+        self.assertLessEqual(sum((o['l'] + o['d']) * o['q'] for o in orders.values()), 525)
+
     def test_evidence_grades(self):
         long_tape = view([(23, 5000)], sold_per_hour=200, hours=30)
         self.assertEqual(quant.evaluate_item(long_tape, T0, 5000).grade, 'B')
@@ -324,6 +349,25 @@ class FullPass(unittest.TestCase):
         folder.mkdir()
         strategy.notes_path(self.dir).write_text('{ not json', encoding='utf-8')
         self.assertFalse(self.run_it()['notes_active'])
+
+    def test_quiet_listings_count_towards_time_observed(self):
+        md.ingest_snapshot(self.db, T0 + 2700, {LINEN: [(20, 460, 3)] * 200}, True, 'test')
+        v = strategy.load_views(self.db, T0 + 2700)[0]
+        self.assertIn((T0 + 1800, T0 + 2700, 0, 0, 0, 0), v.flows)
+        self.assertEqual(quant.compute_metrics(v, T0 + 2700).flow_hours, .75)
+
+    def test_resale_exit_and_actual_profit_use_the_same_journal(self):
+        with MarketStore(self.dir) as store:
+            store.log_trade('BUY', LINEN, 3, 17)
+            positions, pnl = strategy.resale_positions(store.db)
+            self.assertEqual((positions[LINEN]['units'], positions[LINEN]['cost'], pnl), (3, 51, 0))
+            v = view([(23, 1000)], vendor=13, sold_per_hour=60)
+            metrics = {LINEN: quant.compute_metrics(v, T0)}
+            exits = strategy.position_exits(positions, [v], metrics, T0)
+            self.assertEqual((exits[0]['action'], exits[0]['target'], exits[0]['post_units']), ('LIST', 22, 3))
+            store.log_trade('SELL', LINEN, 2, 23, fee=1)
+            positions, pnl = strategy.resale_positions(store.db)
+            self.assertEqual((positions[LINEN]['units'], positions[LINEN]['cost'], pnl), (1, 17, 9))
 
 
 class Exports(unittest.TestCase):

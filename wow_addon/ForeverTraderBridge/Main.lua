@@ -112,6 +112,8 @@ function NS.BuildState()
     local reason = S.deal and S.deal.deal_reason
     put(t, reason == 'vendor' and 1 or reason == 'usual' and 2 or reason == 'plan' and 3 or 0)
     put(t, S.deal and tonumber(S.deal.deal_percent) or 0)
+    put(t, NS.StopFloorCopper())
+    put(t, NS.Settings().bets and 1 or 0)
     return NS.Link.BytesToString(t)
 end
 
@@ -341,6 +343,7 @@ SlashCmdList.FOREVERTRADER = function(input)
         local key = command == 'autoconfirm' and 'autoConfirm' or command
         settings[key] = rest == 'on' or (rest ~= 'off' and not settings[key])
         say(key .. ': ' .. (settings[key] and 'on' or 'off'))
+        if key == 'bets' then NS.Aux.PlanChanged() end
         if key == 'link' then
             if settings.link and (NS.AuctionHouseOpen or settings.walletStream) then NS.Link.Open() elseif not settings.link then NS.Link.Stop() end
         elseif key == 'auto' and not settings.auto then

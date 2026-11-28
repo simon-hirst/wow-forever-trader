@@ -9,9 +9,12 @@ from pathlib import Path
 
 from . import marketdata as md
 from . import quant
+from .market import MarketStore
 
 PLAN_SLOTS = 24
 HISTORY_DAYS = 14
+DEMAND_HOURS = 72
+MAX_DEMAND_INTERVAL = quant.HOUR
 INTERFACE_VERSION = '16001'
 
 SCHEMA = """
@@ -39,11 +42,17 @@ def load_views(db, now: int) -> list[quant.ItemView]:
     known_names = dict(db.execute('SELECT item_id, name FROM names'))
     history: dict[int, list] = {}
     for item, t, robust in db.execute('SELECT item_id, ts, robust FROM snapshot_items WHERE ts >= ? ORDER BY ts', (since,)):
-        history.setdefault(item, []).append((t, robust))
+        if item in rows:
+            history.setdefault(item, []).append((t, robust))
+    flow_since = now - DEMAND_HOURS * quant.HOUR
+    times = [t for t, in db.execute('SELECT ts FROM snapshots WHERE ts >= ? ORDER BY ts',
+                                    (flow_since - MAX_DEMAND_INTERVAL,))]
+    preceding = {b: a for a, b in zip(times, times[1:]) if b - a <= MAX_DEMAND_INTERVAL}
     flows: dict[int, list] = {}
     for row in db.execute('''SELECT item_id, ts_from, ts_to, sold_units, sold_value, new_units, relisted_units
-                             FROM flows WHERE ts_to >= ? ORDER BY ts_to''', (since,)):
-        flows.setdefault(row[0], []).append(row[1:])
+                             FROM flows WHERE ts_to >= ? ORDER BY ts_to''', (flow_since,)):
+        if row[0] in rows and preceding.get(row[2]) == row[1]:
+            flows.setdefault(row[0], {})[row[2]] = row[1:]
     views = []
     for item, listing in rows.items():
         levels, _ = md.levels_of(listing)
@@ -52,11 +61,67 @@ def load_views(db, now: int) -> list[quant.ItemView]:
         info = meta.get(item)
         name = info[1] if info and info[1] else known_names.get(str(item), f'Item #{item}')
         points = history.get(item, [])
+        item_flows = flows.get(item, {})
+        # An omitted flow row normally means no market change. Count that time
+        # only when both consecutive listings actually observed this item.
+        for (a, _), (b, _) in zip(points, points[1:]):
+            if b >= flow_since and preceding.get(b) == a:
+                item_flows.setdefault(b, (a, b, 0, 0, 0, 0))
         views.append(quant.ItemView(
             item_id=item, name=name, stack=info[3] if info else 1, vendor=info[4] if info else 0,
             quality=info[2] if info else 1, levels=sorted(levels.items()),
-            times=[p[0] for p in points], robust=[p[1] for p in points], flows=flows.get(item, [])))
+            times=[p[0] for p in points], robust=[p[1] for p in points], flows=list(item_flows.values())))
     return views
+
+
+def resale_positions(db) -> tuple[dict, int]:
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='trades' AND type='table'").fetchone():
+        return {}, 0
+    ledger = MarketStore.trade_ledger(db)
+    vendors = dict(db.execute('SELECT item_id, vendor FROM items'))
+    observed = dict(db.execute("""SELECT CAST(item_id AS INTEGER), unit FROM trades
+                                 WHERE side='SELL' AND channel='VENDOR' AND event_uid IS NOT NULL
+                                 ORDER BY time,id"""))
+    names = dict(db.execute('SELECT item_id, name FROM names'))
+    positions = {}
+    for item, position in ledger['positions'].items():
+        if not item.isdigit():
+            continue
+        item_id = int(item)
+        vendor = vendors.get(item_id) or observed.get(item_id, 0)
+        if position['cost'] > vendor * position['units']:
+            positions[item_id] = {**position, 'name': names.get(item, f'Item #{item}')}
+    return positions, ledger['ah_realized']
+
+
+def position_exits(holdings, views, metrics, now):
+    """Price paid stock against today's demand, including exits that free cash at a loss."""
+    by_item = {v.item_id: v for v in views}
+    result = []
+    for item, holding in holdings.items():
+        row = {**holding, 'item_id': item, 'action': 'CHECK AH', 'target': 0, 'post_units': 0,
+               'net': None, 'hours_open': max(0, (now - holding['opened']) / quant.HOUR)}
+        v, m = by_item.get(item), metrics.get(item)
+        if v is not None:
+            row['name'] = v.name
+        if v and m and v.stack > 1 and now - v.times[-1] <= quant.MAX_BOOK_AGE and now - m.latest_sale <= quant.MAX_DEMAND_AGE:
+            target, ahead, flow = quant.exit_plan(v, m)
+            units = min(holding['units'], max(0, int(flow * quant.LIQUIDITY_HORIZON_HOURS - ahead)))
+            if units and quant.auction_net(target) > v.vendor:
+                net = quant.auction_net(target) * units - (holding['cost'] * units + holding['units'] - 1) // holding['units']
+                row.update(target=target, net=net, post_units=units)
+                if net > 0:
+                    row['action'] = 'LIST'
+                elif m.recent_drop >= quant.MAX_PRICE_DROP or row['hours_open'] >= 24:
+                    row['action'] = 'EXIT AH'
+                else:
+                    row['action'] = 'HOLD'
+            elif v.vendor and v.vendor >= quant.auction_net(max(target, v.levels[0][0])):
+                row.update(action='VENDOR', target=v.vendor, post_units=holding['units'],
+                           net=v.vendor * holding['units'] - holding['cost'])
+        result.append(row)
+    priority = {'LIST': 0, 'EXIT AH': 1, 'VENDOR': 2, 'HOLD': 3, 'CHECK AH': 4}
+    return sorted(result, key=lambda r: (priority[r['action']], -r['cost'], r['item_id']))
 
 
 def score_past_calls(db, now: int) -> dict:
@@ -101,8 +166,13 @@ def load_notes(data_dir: Path, now: int) -> dict | None:
 
 def render_plan_lua(plan: dict, rev: int, spec: float) -> str:
     entries = quant.plan_items_for_game(plan)
-    body = ','.join(f'[{item}]={{l={e["l"]},q={e["q"]},t={e["t"]},f={e["f"]},g="{e["g"]}"}}' for item, e in sorted(entries.items()))
-    return f'ForeverTrader_ReceivePlan({{rev={rev},ts={plan["now"]},reserve={plan["reserve"]},spec={spec:g},items={{{body}}}}})\n'
+    body = ','.join(f'[{item}]={{l={e["l"]},q={e["q"]},t={e["t"]},f={e["f"]},g="{e["g"]}",e={e["e"]},d={e["d"]},h={e["h"]}}}'
+                    for item, e in sorted(entries.items()))
+    exits = ','.join(f'[{p["item_id"]}]={{p={p["target"]},q={p["post_units"]}}}'
+                     for p in plan.get('positions', []) if p['action'] in ('LIST', 'EXIT AH') and p['post_units'] > 0)
+    expires = plan.get('expires', plan['now'] + quant.MAX_BOOK_AGE)
+    return (f'ForeverTrader_ReceivePlan({{rev={rev},ts={plan["now"]},expires={expires},'
+            f'reserve={plan["reserve"]},spec={spec:g},setup={int(plan.get("trading_setup",0))},exits={{{exits}}},items={{{body}}}}})\n')
 
 
 def plan_digest(plan: dict) -> str:
@@ -174,23 +244,35 @@ def render_report(plan: dict, rev: int, link: dict | None = None) -> str:
         f'{summary["hours_observed"]}h ({summary["rising"]} up, {summary["falling"]} down). '
         f'Estimated sales {format_copper(summary["turnover_copper_per_hour"])} per hour.',
         '',
-        '## How past calls did',
+        '## Price-only replay of past calls',
     ]
     if scoring.get('scored'):
-        lines.append(f'{scoring["won"]} won, {scoring["lost"]} lost of {scoring["filled"]} filled, from {scoring["calls"]} '
-                     f'orders. Hit rate {100 * scoring["hit_rate"]:.0f}%, net {scoring["net_per_unit"]:+.0f}c per unit across scored calls.')
+        lines.append(f'{scoring["filled"]} of {scoring["calls"]} entries touched. The exit ask reached target on '
+                     f'{scoring["won"]} calls and fell short on {scoring["lost"]}. Virtual one-unit trades '
+                     f'sum to {scoring["net_per_unit"]:+.0f}c. Actual AH resale P&L in the journal is {format_copper(plan["ah_realized"])}.')
     else:
-        lines.append(f'{scoring.get("calls", 0)} orders so far; none has played out yet. Until some do, these limits are unproven.')
+        lines.append(f'{scoring.get("calls", 0)} historical orders so far. Actual AH resale P&L in the journal is '
+                     f'{format_copper(plan["ah_realized"])}.')
     if plan.get('notes_summary'):
         lines += ['', '## Analyst notes in force', plan['notes_summary']]
     if link:
         lines += ['', '## Data link', json.dumps(link)]
-    lines += ['', '## Orders', '| Action | Item | Ask | Pay up to | List at | Max units | Now | Sold/h | Book | Net | Hours | Grade |',
-              '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |']
+    lines += ['', '## Resale capital',
+              f'{format_copper(plan["resale_exposure"])} in open positions, {format_copper(plan["resale_committed"])} '
+              f'allocated from {format_copper(plan["resale_budget"])} available for new entries (including estimated deposits).']
+    if plan['positions']:
+        lines += ['', '## Resale exits', '| Action | Item | Held | Cost | Units to sell | Unit price | Estimated P&L |',
+                  '| --- | --- | ---: | ---: | ---: | ---: | ---: |']
+        for p in plan['positions']:
+            net = f'{p["net"]:+d}c' if p['net'] is not None else '—'
+            lines.append(f'| {p["action"]} | {p["name"]} | {p["units"]} | {p["cost"]}c | {p["post_units"]} | {p["target"]}c | {net} |')
+    lines += ['', '## Orders', '| Action | Item | Ask | Pay up to | List at | Max units | Now | Est. net | Est. copper/day | Grade |',
+              '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |']
     for c in plan['calls']:
         if c.action in ('VENDOR', 'BUY NOW', 'LIMIT'):
+            rate = f'{c.ev_day:.0f}' if c.action != 'VENDOR' else '—'
             lines.append(f'| {c.action} | {c.name} | {c.ask} | {c.limit} | {c.target} | {c.max_units} | {c.now_units} | '
-                         f'{c.sold_per_hour:.0f} | {c.units} | {100 * c.margin:.0f}% | {c.fill_hours:.1f} | {c.grade} |')
+                         f'{100 * c.margin:.0f}% | {rate} | {c.grade} |')
     avoid = [c for c in plan['calls'] if c.action == 'AVOID']
     if avoid:
         lines += ['', '## Avoid'] + [f'- {c.name}: {c.why}' for c in avoid[:30]]
@@ -199,10 +281,11 @@ def render_report(plan: dict, rev: int, link: dict | None = None) -> str:
 
 def plan_to_json(plan: dict, rev: int) -> str:
     rows = [{k: getattr(c, k) for k in ('item_id', 'name', 'action', 'ask', 'limit', 'target', 'fair', 'max_units', 'now_units',
-                                        'now_cost', 'margin', 'fill_hours', 'fill_chance', 'sold_per_hour', 'units', 'grade', 'why')}
+                                        'now_cost', 'margin', 'ev_day', 'fill_hours', 'fill_chance', 'sold_per_hour', 'units', 'grade', 'why')}
             for c in plan['calls']]
-    return json.dumps({'rev': rev, 'now': plan['now'], 'cash': plan['cash'], 'reserve': plan['reserve'], 'summary': plan['summary'],
-                       'scoring': plan['scoring'], 'calls': rows}, indent=1)
+    keys = ('now', 'expires', 'cash', 'reserve', 'summary', 'scoring', 'positions', 'ah_realized',
+            'resale_budget', 'resale_exposure', 'resale_committed')
+    return json.dumps({'rev': rev, **{k: plan[k] for k in keys}, 'calls': rows}, indent=1)
 
 
 def run_analysis(db, data_dir: Path, cash: int, reserve: int, spec: float = 0.25, addons_root: Path | None = None,
@@ -218,7 +301,15 @@ def run_analysis(db, data_dir: Path, cash: int, reserve: int, spec: float = 0.25
     tightened = risk.get('spec_fraction')
     if isinstance(tightened, (int, float)) and 0 < tightened < spec:
         spec = float(tightened)
-    plan = quant.build_plan(views, cash, reserve, now, notes=notes, scoring=score_past_calls(db, now))
+    holdings, ah_realized = resale_positions(db)
+    plan = quant.build_plan(views, cash, reserve, now, notes=notes, scoring=score_past_calls(db, now),
+                            spec=spec, holdings=holdings)
+    plan['expires'] = max((v.times[-1] for v in views if v.times), default=0) + quant.MAX_BOOK_AGE
+    plan['positions'] = position_exits(holdings, views, plan['metrics'], now)
+    plan['ah_realized'] = ah_realized
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='preferences'").fetchone():
+        setup = db.execute("SELECT value FROM preferences WHERE key='trading_setup'").fetchone()
+        plan['trading_setup'] = int(setup[0]) if setup and setup[0].isdigit() else 0
     rev = store_plan(db, plan)
     out = Path(data_dir) / 'analysis'
     out.mkdir(parents=True, exist_ok=True)

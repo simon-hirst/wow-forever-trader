@@ -1,6 +1,15 @@
 # Forever Trader v0.4.0: WoW Forever auction house terminal
 
-A Windows desktop app and a WoW addon. Open the auction house and it scans the market by itself, works out what things are worth and how fast they really sell, and turns that into a set of limit orders. When something lists at or under a limit, or below what an NPC vendor pays, a **Confirm** button appears at your cursor. One press buys it.
+A Windows desktop app and a WoW addon. Open the auction house and it estimates demand, ranks resale opportunities, and turns them into buy limits. Confirm an eligible live offer with one press. The app also tracks cost basis and gives you exit prices for open resale stock.
+
+## Trading for auction-house profit
+
+1. Keep the desktop app running and open the auction house. The Sniper scans automatically and prepares qualifying buys. Press Confirm to purchase.
+2. Open your mailbox. The Bridge takes auction purchases, eligible returns and identifiable sale invoices one at a time. It records the actual invoice payout after removing the refunded deposit. Personal and COD mail stay in the inbox.
+3. Open a merchant to sell newly collected vendor flips. The Bridge sells whole bag stacks covered by tracked purchases and checks the NPC payout. At the AH, a Post button prepares eligible resale stock with its planned quantity, price and 12-hour duration. Click to submit it. If WoW requests confirmation, click again. Fresh exit plans arrive through the existing plan slots.
+4. Visit the mailbox after a sale or expiry. Receipts update realised AH profit. Tracked returns can qualify for another listing. Unconfirmed collections and uncertain posts pause for that visit. Open the mailbox or AH again to resume. A returned auction with a uniquely matched deposit debit records the lost deposit automatically.
+
+The default plan allocates up to 25% of unreserved capital to resale inventory and new orders combined, including estimated deposits. Resale limits expire 45 minutes after their source listing. The replay in Strategy tracks historical asking prices. Completed sales in **RESALE POSITIONS** and **TRADES** show realised profit.
 
 ## Automatic recovery after auction-house timeouts
 
@@ -287,21 +296,20 @@ Start the app, then open the auction house. That's all:
 - Right-click skips a deal. Ignored deals go away after 15 seconds so scanning can continue.
 - If your cursor is outside WoW, a **Windows button** appears instead, and works even when WoW isn't focused. Each click sends one key press to WoW. There is no repeat or timer behind it.
 
-**How much it spends:** below-vendor deals can use everything except the reserve (5s by default; `/ft reserve <copper>`). Other deals get at most a quarter of free cash and the plan's unit cap, because those are bets on resale. Nothing is ever bought without a press.
+**How much it spends:** below-vendor deals can use cash above the effective wallet reserve. Resale orders also have per-item unit limits and a shared budget that accounts for open stock. Every purchase starts with a press.
 
 ### The strategy
 
-Sales are never published, so the engine estimates them. Stackables always sell cheapest-first, so units disappearing from the front of the book between two full listings are counted as sold, while units vanishing from behind an untouched price were cancelled or expired. From that it gets a sales rate per item, then works out where you could relist after buying, how long that would take, and the most you can pay and still clear the required margin after the 5% cut.
+The engine estimates sales from changes in listing depth and includes unchanged intervals in the estimated sales rate. It looks for price levels with evidence of buyers and queues small enough for a resale. It ranks eligible opportunities by expected gold per day, using a 12-hour posting window and vendor recovery value if the stock fails to sell.
 
 Each order has an evidence grade:
 
 | Grade | Needs | Required margin | Max share of free cash |
 | --- | --- | ---: | ---: |
-| C | under a day of history | 25% | 10% |
-| B | 24 hours and 10 listing comparisons | 18% | 18% |
-| A | 3 days, 50 comparisons and a proven record of past calls | 12% | 25% |
+| C | Fresh depth and at least two recent comparisons with estimated sales | 25% | 10% |
+| B | At least 24 hours of history and 10 comparisons with estimated sales | 18% | 18% |
 
-Past calls are scored automatically against what the market then did. Until some have played out, treat the limits as unproven: estimated sales are estimates, and a fair price today can be wrong tomorrow.
+The historic price replay has no effect on position sizing. Buying power changes when you record completed sales in the journal.
 
 ### Reviews with Claude Code
 

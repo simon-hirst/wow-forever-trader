@@ -26,16 +26,20 @@ GRADE_B_HOURS, GRADE_B_FLOWS = 24, 10
 
 FLOW_HALF_LIFE_HOURS = 12
 FAIR_HALF_LIFE_HOURS = 48
+RECENT_PRICE_HOURS = 6
+MAX_BOOK_AGE = 45 * 60
+MAX_DEMAND_AGE = 6 * HOUR
+MIN_FLOW_HOURS = 0.5
 MIN_UNITS_PER_DAY = 24
 MIN_NET_COPPER = 2
 LIQUIDITY_HORIZON_HOURS = 6
-FRONT_SHARE = 0.5           # we capture about half the flow while at the front of the book
-AHEAD_HOURS = 1.0           # list where about an hour of sales sits ahead of us
-FILL_WINDOW_HOURS = 48
-FAIR_TARGET_CAP = 1.15
-SALVAGE_DISCOUNT = 0.75
+FRONT_SHARE = 0.35
+LISTING_HOURS = 12
+HANDLING_HOURS = 2
+MAX_QUEUE_HOURS = 2
 DEPOSIT_RATE_12H = 0.15     # of vendor price, lost only if the listing expires unsold
 FALLING_SUPPLY_RATIO = 2.0
+MAX_PRICE_DROP = 0.12
 MAX_PLAN_ROWS = 150
 
 
@@ -66,6 +70,11 @@ class Metrics:
     hours: float
     flow_count: int
     spread_pct: float
+    recent_price: int
+    recent_drop: float
+    flow_hours: float
+    latest_sale: int
+    sales: list[tuple[float, float]]  # (estimated sale price, units per hour)
 
 
 @dataclass
@@ -88,6 +97,9 @@ class Call:
     units: int
     grade: str
     why: str
+    expected_unit: float = 0.0
+    deposit: int = 0
+    book: list[tuple[int, int]] = field(default_factory=list, repr=False)
 
 
 def weighted_median(values: list[float], weights: list[float]) -> float:
@@ -124,28 +136,45 @@ def compute_metrics(view: ItemView, now: int) -> Metrics | None:
         if span >= 6 * HOUR and view.robust[0] > 0:
             trend_day = math.log(view.robust[-1] / view.robust[0]) / (span / DAY)
 
-    sold = new = value = weight_hours = hours = 0.0
+    recent = [p for t, p in zip(view.times, view.robust) if t >= now - RECENT_PRICE_HOURS * HOUR]
+    recent_price = int(statistics.median(recent)) if recent else ref
+    recent_drop = 0.0
+    if len(recent) >= 3:
+        previous = statistics.median(recent[:-2])
+        recent_drop = 1 - statistics.median(recent[-2:]) / previous
+
+    new = value = weight_hours = hours = 0.0
+    latest_sale = 0
+    priced_sales = []
     flow_decay = math.log(2) / (FLOW_HALF_LIFE_HOURS * HOUR)
     for ts_from, ts_to, sold_units, sold_value, new_units, _relisted in view.flows:
         span_hours = (ts_to - ts_from) / HOUR
         if span_hours <= 0:
             continue
         w = math.exp(-flow_decay * max(0, now - ts_to))
-        sold += w * sold_units
-        value += w * sold_value
         new += w * new_units
         weight_hours += w * span_hours
         hours += span_hours
+        if sold_units and sold_value:
+            price = sold_value / sold_units
+            # A disappearing premium listing can be a cancel. Exclude outliers
+            # from the demand model and turnover before they can set an exit price.
+            if price <= min(fair, recent_price) * 1.5:
+                priced_sales.append((price, w * sold_units))
+                value += w * sold_value
+                latest_sale = max(latest_sale, ts_to)
     rate = (lambda total: total / weight_hours) if weight_hours > 0 else (lambda _total: 0.0)
     # A few minutes of tape cannot show a rate, so short samples are pulled towards zero.
     confidence = hours / (hours + 1.0)
+    sales = [(price, rate(weight) * confidence) for price, weight in priced_sales]
     spread = 0.0
     if len(view.levels) > 1 and ask > 0:
         spread = 100 * (view.levels[1][0] - ask) / ask
     return Metrics(ask=ask, units=units, ref=ref, fair=int(round(fair)), sigma_day=sigma_day, trend_day=trend_day,
-                   sold_per_hour=rate(sold) * confidence, new_per_hour=rate(new) * confidence,
+                   sold_per_hour=sum(q for _, q in sales), new_per_hour=rate(new) * confidence,
                    value_per_hour=rate(value) * confidence, hours=(view.times[-1] - view.times[0]) / HOUR,
-                   flow_count=len(view.flows), spread_pct=spread)
+                   flow_count=len(sales), spread_pct=spread, recent_price=recent_price, recent_drop=recent_drop,
+                   flow_hours=hours, latest_sale=latest_sale, sales=sales)
 
 
 def grade_for(m: Metrics, calls_scored: int, hit_rate: float | None) -> str:
@@ -161,52 +190,59 @@ def deposit_per_unit(vendor: int) -> int:
     return max(1, math.ceil(vendor * DEPOSIT_RATE_12H)) if vendor > 0 else 1
 
 
-def exit_plan(view: ItemView, m: Metrics, buy_units: int) -> tuple[int, float]:
-    """Where our units would list after buying the front of the book: (price, units ahead)."""
-    ahead_allowed = m.sold_per_hour * AHEAD_HOURS
-    remaining = buy_units
-    ahead = 0.0
-    wall = None
-    for price, qty in view.levels:
-        take = min(qty, remaining)
-        remaining -= take
-        left = qty - take
-        if left <= 0:
-            continue
-        if ahead + left > ahead_allowed:
-            wall = price
+def auction_net(price: int) -> int:
+    return price * 95 // 100
+
+
+def exit_plan(view: ItemView, m: Metrics) -> tuple[int, int, float]:
+    """Highest supported target, units ahead at that price, and our share of demand."""
+    if not m.sales:
+        return 0, 0, 0.0
+    sale_price = weighted_median([p for p, _ in m.sales], [q for _, q in m.sales])
+    ceiling = int(min(m.fair, m.recent_price, sale_price))
+    candidates = {ceiling}
+    ahead = 0
+    for price, quantity in view.levels:
+        if price > ceiling:
             break
-        ahead += left
-    if wall is None:
-        wall = view.levels[-1][0]
-    target = max(1, wall - 1)
-    if m.fair > 0:
-        target = min(target, math.ceil(m.fair * FAIR_TARGET_CAP))
-    return target, ahead
+        candidates.add(price - 1)
+        ahead += quantity
+        if ahead > m.sold_per_hour * FRONT_SHARE * MAX_QUEUE_HOURS:
+            break
+    for price in sorted(candidates, reverse=True):
+        if price <= 0:
+            break
+        ahead, _ = units_at_or_under(view.levels, price)
+        flow = FRONT_SHARE * sum(units for sale, units in m.sales if sale >= price)
+        if flow > 0 and ahead <= flow * MAX_QUEUE_HOURS:
+            return price, ahead, flow
+    return 0, 0, 0.0
 
 
-def revenue_per_unit(target: int, ahead: float, units: int, m: Metrics, vendor: int) -> tuple[float, float, float]:
-    """Expected money back per unit after the cut: (revenue, chance of filling, hours)."""
-    flow = max(m.sold_per_hour * FRONT_SHARE, 1e-6)
+def revenue_per_unit(target: int, ahead: int, units: int, flow: float, vendor: int) -> tuple[float, float, float]:
     hours = (ahead + units) / flow
-    chance = 1 - math.exp(-FILL_WINDOW_HOURS / max(hours, 1e-6))
-    salvage = max(vendor, math.floor(target * SALVAGE_DISCOUNT * (1 - AH_CUT)))
-    revenue = chance * target * (1 - AH_CUT) + (1 - chance) * (salvage - deposit_per_unit(vendor))
+    chance = -math.expm1(-LISTING_HOURS / (hours + HANDLING_HOURS))
+    revenue = chance * auction_net(target) + (1 - chance) * (vendor - deposit_per_unit(vendor))
     return revenue, chance, hours
 
 
-def units_at_or_under(levels, limit: int) -> tuple[int, int]:
+def units_at_or_under(levels, limit: int, cap: int | None = None) -> tuple[int, int]:
     units = cost = 0
     for price, qty in levels:
         if price > limit:
             break
+        if cap is not None:
+            qty = min(qty, cap - units)
         units += qty
         cost += price * qty
+        if units == cap:
+            break
     return units, cost
 
 
-def evaluate_item(view: ItemView, now: int, free_cash: int, calls_scored: int = 0, hit_rate: float | None = None) -> Call | None:
-    m = compute_metrics(view, now)
+def evaluate_item(view: ItemView, now: int, free_cash: int, calls_scored: int = 0, hit_rate: float | None = None,
+                  metrics: Metrics | None = None) -> Call | None:
+    m = metrics or compute_metrics(view, now)
     if m is None or view.quality == 0:
         return None
     grade = grade_for(m, calls_scored, hit_rate)
@@ -224,63 +260,68 @@ def evaluate_item(view: ItemView, now: int, free_cash: int, calls_scored: int = 
                     margin=net / cost if cost else 0.0, ev_day=9e9, why=f'NPC pays {view.vendor}c: {units} units, {net}c profit')
 
     if view.stack <= 1:
-        return None  # gear resale depends on stats and buyers, not a tape we can read
+        return None
+    if now - view.times[-1] > MAX_BOOK_AGE:
+        return call('WATCH', why='Waiting for a fresh listing')
     per_day = m.sold_per_hour * 24
-    if per_day < MIN_UNITS_PER_DAY:
-        return call('WATCH', why=f'Too thin to trade: about {per_day:.0f} sold per day')
-    if m.new_per_hour > FALLING_SUPPLY_RATIO * max(m.sold_per_hour, 1e-6) and m.trend_day < 0:
-        return call('AVOID', why=f'Supply arriving {m.new_per_hour / max(m.sold_per_hour, 1e-6):.1f}x faster than it sells while the price falls')
+    if (per_day < MIN_UNITS_PER_DAY or m.flow_hours < MIN_FLOW_HOURS or m.flow_count < 2
+            or now - m.latest_sale > MAX_DEMAND_AGE):
+        return call('WATCH', why='Insufficient recent evidence of buyers')
+    if m.recent_drop >= MAX_PRICE_DROP:
+        return call('AVOID', why=f'Recent prices fell {m.recent_drop:.0%}')
+    if m.new_per_hour > FALLING_SUPPLY_RATIO * m.sold_per_hour and m.trend_day < 0:
+        return call('AVOID', why=f'Supply arriving {m.new_per_hour / m.sold_per_hour:.1f}x faster than it sells while the price falls')
 
-    affordable = free_cash // max(m.ask, 1)
-    size = max(1, min(int(m.sold_per_hour * FRONT_SHARE * LIQUIDITY_HORIZON_HOURS),
-                      int(free_cash * rules['share']) // max(m.ask, 1), affordable))
-    target, ahead = exit_plan(view, m, size)
-    revenue, chance, hours = revenue_per_unit(target, ahead, size, m, view.vendor)
-    limit = min(math.floor(revenue / (1 + rules['margin'])), target - 1)
-    limit = min(limit, m.fair)
-    if view.vendor > 0:
-        limit = max(limit, view.vendor - 1)
-    if limit < 1 or math.floor(target * (1 - AH_CUT)) - limit < MIN_NET_COPPER:
-        return call('WATCH', target=target, why=f'No room after the cut: fair {m.fair}c, resale {target}c')
+    target, ahead, flow = exit_plan(view, m)
+    deposit = deposit_per_unit(view.vendor)
+    budget = int(free_cash * rules['share'])
+    size = min(int(flow * LIQUIDITY_HORIZON_HOURS - ahead), budget // max(target + deposit, 1))
+    if size <= 0:
+        return call('WATCH', why='Insufficient cash or demand to turn over a position')
+    revenue, chance, hours = revenue_per_unit(target, ahead, size, flow, view.vendor)
+    limit = min(math.floor(revenue / (1 + rules['margin'])), math.floor(revenue - MIN_NET_COPPER))
+    if limit < max(view.vendor, 1):
+        return call('WATCH', target=target, why=f'Insufficient expected profit at a {target}c exit')
 
-    now_units, now_cost = units_at_or_under(view.levels, limit)
-    now_units = min(now_units, size)
-    if now_units > 0:
-        now_cost = 0
-        left = now_units
-        for price, qty in view.levels:
-            take = min(left, qty)
-            now_cost += take * price
-            left -= take
-            if not left:
-                break
-    entry = now_cost / now_units if now_units else limit
-    margin = (revenue - entry) / entry if entry else 0.0
-    ev_day = margin * 24 / (hours + 4)
-    text = (f'Sells about {m.sold_per_hour:.0f}/h. Pay up to {limit}c, list {target}c, '
-            f'about {hours:.0f}h to clear {size}. {margin * 100:.0f}% net expected')
-    action = 'BUY NOW' if now_units > 0 else 'LIMIT'
-    return call(action, limit=limit, target=target, max_units=size, now_units=now_units, now_cost=now_cost, margin=margin,
-                ev_day=ev_day, fill_hours=hours, fill_chance=chance, why=text)
+    c = call('LIMIT', limit=limit, target=target, max_units=size, fill_hours=hours, fill_chance=chance,
+             why=f'Est. demand {flow / FRONT_SHARE:.0f}/h at exit price or higher')
+    c.expected_unit, c.deposit, c.book = revenue, deposit, view.levels
+    update_order(c)
+    return c
+
+
+def update_order(c: Call):
+    c.now_units, c.now_cost = units_at_or_under(c.book, c.limit, c.max_units)
+    c.action = 'BUY NOW' if c.now_units else 'LIMIT'
+    units = c.now_units or c.max_units
+    cost = c.now_cost if c.now_units else units * c.limit
+    profit = c.expected_unit * units - cost
+    c.margin = profit / cost if cost else 0.0
+    c.ev_day = profit * 24 / (c.fill_hours + HANDLING_HOURS)
 
 
 def allocate(calls: list[Call], free_cash: int) -> list[Call]:
-    """Best first, limited by cash. Only orders executable now use money up: a resting
-    limit may never fill, and the addon re-checks the wallet when one does."""
+    """Fund the most profitable orders first, including worst-case fills and deposits."""
     order = {'VENDOR': 0, 'BUY NOW': 1, 'LIMIT': 2, 'WATCH': 3, 'AVOID': 4}
-    calls.sort(key=lambda c: (order.get(c.action, 9), -c.ev_day, -c.sold_per_hour))
+    def priority(c):
+        return order[c.action], -c.ev_day, -c.sold_per_hour, c.item_id
+
+    calls.sort(key=priority)
     left = free_cash
+    funded = 0
     for c in calls:
-        if c.action == 'BUY NOW':
-            if c.now_cost > left:
-                scale = left / c.now_cost if c.now_cost else 0
-                c.now_units = int(c.now_units * scale)
-                c.now_cost = int(c.now_cost * scale)
-                if c.now_units <= 0:
-                    c.action = 'LIMIT'
-                    continue
-            left -= c.now_cost
-    return calls
+        if c.action not in ('BUY NOW', 'LIMIT'):
+            continue
+        per_unit = c.limit + c.deposit
+        c.max_units = min(c.max_units, left // per_unit) if c.limit > 0 else 0
+        if c.max_units <= 0 or funded >= MAX_PLAN_ROWS:
+            c.action, c.now_units, c.now_cost, c.max_units = 'WATCH', 0, 0, 0
+            c.why = 'Resale budget allocated to higher-ranked orders or existing stock'
+            continue
+        update_order(c)
+        left -= c.max_units * per_unit
+        funded += 1
+    return sorted(calls, key=priority)
 
 
 def market_summary(views: list[ItemView], metrics: dict[int, Metrics]) -> dict:
@@ -367,7 +408,7 @@ def apply_notes(calls: list[Call], notes: dict | None) -> list[Call]:
             if c.ask > c.limit:
                 c.action, c.now_units, c.now_cost = 'LIMIT', 0, 0
         units = note.get('max_units')
-        if isinstance(units, (int, float)) and 0 < units < c.max_units:
+        if c.action in ('BUY NOW', 'LIMIT') and isinstance(units, (int, float)) and 0 < units < c.max_units:
             c.max_units = int(units)
             if c.now_units > c.max_units:
                 c.now_cost = int(c.now_cost * c.max_units / c.now_units)
@@ -378,22 +419,26 @@ def apply_notes(calls: list[Call], notes: dict | None) -> list[Call]:
 
 
 def build_plan(views: list[ItemView], cash: int, reserve: int, now: int, notes: dict | None = None,
-               scoring: dict | None = None) -> dict:
+               scoring: dict | None = None, spec: float = 0.25, holdings: dict | None = None) -> dict:
     free_cash = max(0, cash - reserve)
+    holdings = holdings or {}
+    exposure = sum(p['cost'] for p in holdings.values())
+    budget = min(free_cash, max(0, int((free_cash + exposure) * spec) - exposure))
     scoring = scoring or {'total': {'scored': 0, 'hit_rate': None}, 'items': {}}
-    total = scoring['total']
     metrics, calls = {}, []
     for view in views:
         m = compute_metrics(view, now)
         if m is None:
             continue
         metrics[view.item_id] = m
-        call = evaluate_item(view, now, free_cash, total.get('scored', 0), total.get('hit_rate'))
-        if call:
+        call = evaluate_item(view, now, free_cash, metrics=m)
+        if call and (call.action == 'VENDOR' or view.item_id not in holdings):
             calls.append(call)
-    calls = apply_notes(allocate(calls, free_cash), notes)
+    calls = allocate(apply_notes(calls, notes), budget)
     return {'now': now, 'cash': cash, 'reserve': reserve, 'free_cash': free_cash, 'calls': calls,
-            'metrics': metrics, 'summary': market_summary(views, metrics), 'scoring': total,
+            'metrics': metrics, 'summary': market_summary(views, metrics), 'scoring': scoring['total'],
+            'resale_budget': budget, 'resale_exposure': exposure,
+            'resale_committed': sum(c.max_units * (c.limit + c.deposit) for c in calls if c.action in ('BUY NOW', 'LIMIT')),
             'notes_summary': str((notes or {}).get('summary', ''))[:600]}
 
 
@@ -401,6 +446,8 @@ def plan_items_for_game(plan: dict) -> dict[int, dict]:
     """The limits the in-game Sniper works from. Vendor deals need no entry: aux finds them."""
     entries = {}
     for c in plan['calls']:
-        if c.action in ('BUY NOW', 'LIMIT') and c.limit > 0 and len(entries) < MAX_PLAN_ROWS:
-            entries[c.item_id] = {'l': c.limit, 'q': c.max_units, 't': c.target, 'f': c.fair, 'g': c.grade}
+        if c.action in ('BUY NOW', 'LIMIT') and c.limit > 0 and c.max_units > 0:
+            entries[c.item_id] = {'l': c.limit, 'q': c.max_units, 't': c.target, 'f': c.fair, 'g': c.grade,
+                                  'e': math.floor(c.expected_unit), 'd': c.deposit,
+                                  'h': round(c.fill_hours + HANDLING_HOURS, 1)}
     return entries

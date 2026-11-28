@@ -19,19 +19,26 @@ local missing = false
 function ForeverTrader_ReceivePlan(plan)
     if type(plan) ~= 'table' or type(plan.items) ~= 'table' then return end
     local rev, ts = tonumber(plan.rev) or 0, tonumber(plan.ts) or 0
-    if rev <= Plan.rev then return end
+    if rev < Plan.rev or (rev == Plan.rev and ts <= Plan.ts) then return end
     local items, count = {}, 0
     for id, entry in pairs(plan.items) do
         local limit = type(entry) == 'table' and tonumber(entry.l)
         if type(id) == 'number' and limit and limit > 0 then
             items[id] = {l = limit, q = tonumber(entry.q) or 0, t = tonumber(entry.t) or 0,
-                         f = tonumber(entry.f) or 0, g = entry.g}
+                         f = tonumber(entry.f) or 0, g = entry.g, e = tonumber(entry.e),
+                         d = tonumber(entry.d) or 0, h = tonumber(entry.h) or 0}
             count = count + 1
         end
     end
     Plan.items, Plan.rev, Plan.ts, Plan.count = items, rev, ts, count
+    Plan.exits = type(plan.exits) == 'table' and plan.exits or {}
+    local settings = NS.Settings()
+    if tonumber(plan.setup) and plan.setup > (settings.tradingSetup or 0) then
+        settings.auto, settings.bets, settings.tradingSetup = true, true, plan.setup
+    end
     Plan.reserve = tonumber(plan.reserve)
     Plan.spec = tonumber(plan.spec)
+    Plan.expires = tonumber(plan.expires) or (ts + MAX_AGE_SECONDS)
     NS.Log(string.format('plan rev %d loaded: %d buy limits', rev, count))
     if NS.Aux then NS.Aux.PlanChanged() end
     NS.Link.MarkState()
@@ -40,13 +47,13 @@ end
 function Plan.For(itemID)
     local entry = Plan.items[itemID]
     if not entry then return nil end
-    if NS.Now() - Plan.ts > MAX_AGE_SECONDS and not entry.test then return nil end
+    if not entry.test and NS.Now() > Plan.expires then return nil end
     return entry
 end
 
 -- /ft testplan: one temporary limit for proving the purchase path with a small buy.
 function Plan.SetTest(itemID, limit, units)
-    Plan.items[itemID] = {l = limit, q = units, t = limit, f = limit, test = true}
+    Plan.items[itemID] = {l = limit, q = units, t = limit, f = limit, d = 0, test = true}
     if NS.Aux then NS.Aux.PlanChanged() end
 end
 

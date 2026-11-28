@@ -133,6 +133,7 @@ class App(tk.Tk):
             ttk.Label(card,textvariable=v,style='CardValue.TLabel').pack(anchor='w',pady=(7,0))
         self.tabs=ttk.Notebook(outer);self.tabs.pack(fill='both',expand=True)
         self.strategy_tab=ttk.Frame(self.tabs)
+        self.positions_tab=ttk.Frame(self.tabs)
         self.performance_tab=ttk.Frame(self.tabs)
         self.market_tab=ttk.Frame(self.tabs);self.signal_tab=ttk.Frame(self.tabs)
         self.movers_tab=ttk.Frame(self.tabs)
@@ -143,10 +144,10 @@ class App(tk.Tk):
         self.trades_tab=ttk.Frame(self.tabs);self.settings_tab=ttk.Frame(self.tabs)
         self.calc_tab=ttk.Frame(self.tabs)
         self.help_tab=ttk.Frame(self.tabs)
-        for frame,label in [(self.strategy_tab,'STRATEGY'),(self.performance_tab,'PERFORMANCE'),(self.market_tab,'MARKET'),(self.book_tab,'ORDER BOOK'),(self.vendor_tab,'VENDOR'),(self.movers_tab,'MOVERS'),(self.signal_tab,'SIGNALS'),(self.watch_tab,'WATCHLIST'),
+        for frame,label in [(self.strategy_tab,'STRATEGY'),(self.positions_tab,'RESALE POSITIONS'),(self.performance_tab,'PERFORMANCE'),(self.market_tab,'MARKET'),(self.book_tab,'ORDER BOOK'),(self.vendor_tab,'VENDOR'),(self.movers_tab,'MOVERS'),(self.signal_tab,'SIGNALS'),(self.watch_tab,'WATCHLIST'),
                              (self.activity_tab,'ACTIVITY'),(self.trades_tab,'TRADES'),(self.calc_tab,'CALC'),(self.settings_tab,'SETTINGS'),(self.help_tab,'HELP')]:
             self.tabs.add(frame,text=label)
-        self._strategy_tab();self._performance_tab();self._market_tab();self._book_tab();self._vendor_tab();self._movers_tab();self._signal_tab();self._watch_tab();self._trades_tab();self._activity_tab();self._calc_tab();self._settings_tab();self._help_tab()
+        self._strategy_tab();self._positions_tab();self._performance_tab();self._market_tab();self._book_tab();self._vendor_tab();self._movers_tab();self._signal_tab();self._watch_tab();self._trades_tab();self._activity_tab();self._calc_tab();self._settings_tab();self._help_tab()
         status=ttk.Frame(outer);status.pack(fill='x',pady=(12,0))
         ttk.Label(status,textvariable=self.status_var,style='Hint.TLabel').pack(side='left')
         self.link_detail_var=tk.StringVar(value='Link: waiting for the auction house')
@@ -171,32 +172,60 @@ class App(tk.Tk):
         ttk.Button(head,text='Analyse now',command=lambda:self.autopilot.request_analysis()).pack(side='right',padx=8)
         self.plan_notes_var=tk.StringVar(value='')
         ttk.Label(self.strategy_tab,textvariable=self.plan_notes_var,style='Hint.TLabel',wraplength=1200).pack(anchor='w',pady=(0,8))
-        cols={'action':'ACTION','name':'ITEM','ask':'ASK','limit':'PAY UP TO','target':'LIST AT','units':'MAX UNITS','sold':'SOLD/H','book':'FOR SALE','net':'NET','hours':'HOURS','grade':'GRADE','why':'WHY'}
-        self.plan_tree=self._make_tree(self.strategy_tab,cols,{'action':80,'name':205,'ask':70,'limit':80,'target':70,'units':80,'sold':65,'book':75,'net':55,'hours':60,'grade':55,'why':420})
+        self.resale_mode_var=tk.StringVar(value='In WoW, run /ft bets on to enable plan-based resale offers.')
+        ttk.Label(self.strategy_tab,textvariable=self.resale_mode_var,style='Hint.TLabel',wraplength=1200).pack(anchor='w',pady=(0,8))
+        cols={'action':'ACTION','name':'ITEM','ask':'ASK','limit':'PAY UP TO','target':'LIST AT','units':'MAX UNITS','net':'EST. NET','rate':'EST. GOLD/DAY','grade':'GRADE','why':'WHY'}
+        self.plan_tree=self._make_tree(self.strategy_tab,cols,{'action':80,'name':170,'ask':70,'limit':80,'target':70,'units':80,'net':65,'rate':105,'grade':55,'why':245})
         self.plan_tree.column('action',anchor='w');self.plan_tree.column('why',anchor='w',stretch=True);self.plan_tree.column('grade',anchor='center')
         self.plan_tree.tag_configure('avoid',foreground=RED)
         self.plan_tree.tag_configure('muted',foreground=MUTED)
-        ttk.Label(self.strategy_tab,text='Each order is a limit: when something lists at or under PAY UP TO, the Confirm button appears. Grade C means under a day of history, so margins are higher and sizes smaller. Grades rise as calls prove out.',
+        ttk.Label(self.strategy_tab,text='Confirm opens on an eligible live price. Estimated returns include the auction cut and the risk of an unsold listing.',
                   style='Hint.TLabel',wraplength=1200).pack(anchor='w',pady=(8,0))
+
+    def _positions_tab(self):
+        head=ttk.Frame(self.positions_tab,padding=(0,14,0,8));head.pack(fill='x')
+        self.position_header_var=tk.StringVar(value='Waiting for the first strategy update')
+        ttk.Label(head,textvariable=self.position_header_var,style='Hint.TLabel').pack(side='left')
+        ttk.Button(head,text='Record AH sale',command=self._record_position_sale).pack(side='right')
+        cols={'action':'ACTION','name':'ITEM','units':'HELD','cost':'TOTAL COST','post':'SELL QTY','target':'UNIT PRICE','net':'EST. EXIT P&L','age':'AGE (H)'}
+        self.position_tree=self._make_tree(self.positions_tab,cols,{'action':100,'name':190,'units':65,'cost':100,'post':75,'target':105,'net':115,'age':70})
+        self.position_tree.column('action',anchor='w')
+        self.position_tree.tag_configure('avoid',foreground=RED)
+        ttk.Label(self.positions_tab,text='Open your mailbox to collect auction receipts. At the AH, the Post button prepares eligible stock collected by the Bridge.',
+                  style='Hint.TLabel',wraplength=1000).pack(anchor='w',pady=(8,0))
+
+    def _record_position_sale(self):
+        selected=self.position_tree.selection()
+        if not selected:
+            return
+        self.trade_dialog('SELL',item_id=selected[0])
 
     def _show_plan(self,result):
         plan=result['plan'];summary=plan['summary'];scoring=plan['scoring']
         self.plan_result=result
-        scored=(f"Past calls: {scoring['won']} won, {scoring['lost']} lost." if scoring.get('scored')
-                else f"Past calls: {scoring.get('calls',0)} placed, none played out yet.")
+        scored=f"Price replay: {scoring.get('won',0)} targets touched, {scoring.get('lost',0)} missed."
         self.plan_header_var.set(f"{summary['state']}: {summary['index_change_pct']:+.2f}% over {summary['hours_observed']}h, "
             f"{summary['rising']} up, {summary['falling']} down, about {fmt_copper(summary['turnover_copper_per_hour'])} sold per hour.   {scored}   "
-            f"Free cash {fmt_copper(plan['free_cash'])}.   Plan rev {result['rev']}.")
+            f"Resale orders use {fmt_copper(plan['resale_committed'])} of {fmt_copper(plan['resale_budget'])} available.")
         self.plan_notes_var.set(('Analyst notes: '+plan['notes_summary']) if plan.get('notes_summary') else '')
         self.plan_tree.delete(*self.plan_tree.get_children())
+        selected=self.position_tree.selection()
+        self.position_tree.delete(*self.position_tree.get_children())
+        self.position_header_var.set(f"Resale cost basis {fmt_copper(plan['resale_exposure'])}  ·  Realised AH P&L {fmt_copper(plan['ah_realized'])}")
+        for p in plan['positions']:
+            tag=('signal',) if p['action']=='LIST' else ('avoid',) if p['action'] in ('EXIT AH','VENDOR') else ()
+            self.position_tree.insert('',tk.END,iid=str(p['item_id']),tags=tag,values=(p['action'],p['name'],p['units'],
+                fmt_copper(p['cost']),p['post_units'] or '—',fmt_copper(p['target']) if p['target'] else '—',
+                fmt_copper(p['net']) if p['net'] is not None else '—',f"{p['hours_open']:.1f}"))
+        if selected and self.position_tree.exists(selected[0]):self.position_tree.selection_set(selected[0])
         orders=0
         for c in plan['calls']:
             if c.action in ('VENDOR','BUY NOW','LIMIT'):orders+=1
             elif c.action!='AVOID':continue
             tag=('signal',) if c.action in ('VENDOR','BUY NOW') else ('avoid',) if c.action=='AVOID' else ()
             self.plan_tree.insert('',tk.END,values=(c.action,c.name,fmt_copper(c.ask),fmt_copper(c.limit) if c.limit else '—',
-                fmt_copper(c.target) if c.target else '—',c.max_units or '—',f'{c.sold_per_hour:.0f}',c.units,
-                f'{100*c.margin:.0f}%' if c.margin else '—',f'{c.fill_hours:.1f}' if c.fill_hours else '—',c.grade,c.why),tags=tag)
+                fmt_copper(c.target) if c.target else '—',c.max_units or '—',f'{100*c.margin:.0f}%' if c.margin else '—',
+                fmt_copper(int(c.ev_day)) if c.action in ('BUY NOW','LIMIT') else '—',c.grade,c.why),tags=tag)
         self.card_vars['orders'].set(str(orders))
 
     def open_exports(self):
@@ -211,7 +240,10 @@ class App(tk.Tk):
         wallet=self.store.latest_wallet()
         if wallet:cash=wallet[1]
         state=self.link_state
-        if state and time.time()-self.link_state_at<600:cash=state['money']
+        if state and time.time()-self.link_state_at<600:
+            cash=state['money']
+            floor=state.get('wallet_floor')
+            if floor is not None:reserve=max(reserve,floor)
         link=getattr(self,'link',None)
         with self.context_lock:
             self.analysis_context=dict(cash=cash,reserve=reserve,spec=0.25,addons_root=addons_root(self.source_var.get()),
@@ -236,6 +268,9 @@ class App(tk.Tk):
             if newest:
                 self.link_state,self.link_state_at=newest,time.time()
                 self.overlay.update(newest,self._item_name(newest['item_id']) if newest['item_id'] else '',fmt_copper)
+                mode=newest.get('resale_enabled')
+                if mode is not None:
+                    self.resale_mode_var.set('Plan-based resale offers enabled.' if mode else 'Resale offers disabled. Run /ft bets on in WoW to enable them.')
             while True:
                 try:self._show_plan(self.autopilot.results.get_nowait())
                 except queue.Empty:break
@@ -589,7 +624,7 @@ class App(tk.Tk):
         self.activity_tree=self._make_tree(self.activity_tab,cols,
             {'time':144,'char':130,'kind':140,'name':180,'qty':55,'total':106,'status':105,'reason':360})
         ttk.Label(self.activity_tab,text='CONFIRMED events enter the profit ledger once. REVIEW events do not count until you explicitly verify them. '
-                  'Saved-variable events reach Windows only after /reload or logout. AH/mail sales are not auto-attributed.',
+                  'Collected auction invoices and confirmed NPC sales update the ledger automatically.',
                   style='Hint.TLabel',wraplength=1060).pack(anchor='w',pady=9)
 
     def verify_activity(self):
@@ -982,9 +1017,10 @@ class App(tk.Tk):
         note=f"Realised P&L: {fmt_copper(l['realized'])}  ·  NPC vendor profit: {fmt_copper(l['vendor_realized'])}  ·  Holdings: {l['holdings_qty']} items ({fmt_copper(l['holding_cost'])} cost)"
         if l['untracked_sell_qty']:note+='  ·  Some sells lack recorded buys'
         self.ledger_var.set(note)
-    def trade_dialog(self,side,channel='AH'):
+    def trade_dialog(self,side,channel='AH',*,item_id=None):
         selected=self.market_tree.selection();selected_id=selected[0] if selected else ''
-        item_id=simpledialog.askstring(f'{side} trade','Item ID (search/choose in Market to prefill)',initialvalue=selected_id,parent=self)
+        if item_id is None:
+            item_id=simpledialog.askstring(f'{side} trade','Item ID (search/choose in Market to prefill)',initialvalue=selected_id,parent=self)
         if not item_id:return
         qty=simpledialog.askinteger(f'{side} trade','Quantity',minvalue=1,parent=self)
         if qty is None:return
@@ -1003,6 +1039,7 @@ class App(tk.Tk):
                    'This purchase would use more than your unreserved trading cash.\nAre you sure you want to record it?'):
                     return
         self.store.log_trade(side,item_id,qty,price,fee,note,channel=channel);self._update_tables()
+        self.autopilot.request_analysis()
         messagebox.showinfo('Recorded',f'{side} ({channel}): {qty} x {item_id} @ {fmt_copper(price)} each.\nThis has NOT placed a WoW order.')
     def export(self):
         initial='forever-market-'+time.strftime('%Y%m%d-%H%M%S')+'.zip'

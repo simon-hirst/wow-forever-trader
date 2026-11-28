@@ -259,7 +259,7 @@ class MarketStore:
                     (uid,row['character'],row['ts'],row['kind'],row['item_id'],row['qty'],
                      row['total'],row['status'],row['note']))
                 new_events+=1
-                if row['status']=='confirmed' and row['kind'] in ('AH_BUY','VENDOR_SELL'):
+                if row['status']=='confirmed' and row['kind'] in ('AH_BUY','AH_SELL','VENDOR_SELL'):
                     self._apply_confirmed_auto(row)
                     confirmed+=1
             for change in payload.get('wallet_changes',[]):
@@ -281,11 +281,14 @@ class MarketStore:
 
     def _apply_confirmed_auto(self,row):
         kind=row['kind'];side='BUY' if kind=='AH_BUY' else 'SELL'
-        channel='AH' if side=='BUY' else 'VENDOR'
+        channel='VENDOR' if kind=='VENDOR_SELL' else 'AH'
         qty=int(row['qty']);total=int(row['total'])
         if qty<=0 or total<=0:raise ValueError('Auto receipt requires positive qty and amount')
         unit,remainder=divmod(total,qty)
-        if side=='SELL' and remainder:
+        if kind=='AH_SELL':
+            # The sale invoice already excludes the AH cut and returned deposit.
+            remainder=0
+        if kind=='VENDOR_SELL' and remainder:
             raise ValueError('Vendor receipt amount was not divisible by quantity')
         self.db.execute('''INSERT OR IGNORE INTO trades
             (time,side,item_id,qty,unit,fee,note,channel,event_uid)
@@ -346,15 +349,27 @@ class MarketStore:
         return self.db.execute("SELECT t.id,t.time,t.side,t.item_id,COALESCE(n.name,'Item #'||t.item_id), t.qty,t.unit,t.fee,t.note,t.channel FROM trades t LEFT JOIN names n ON n.item_id=t.item_id ORDER BY t.id DESC").fetchall()
 
     def ledger(self):
+        return self.trade_ledger(self.db)
+
+    @staticmethod
+    def trade_ledger(db):
         """FIFO cost accounting. Vendor SELL: full price; AH SELL: 5% commission.
 
         Buy fees are allocated over sold units. Unmatched sales do not generate
         fabricated realised profit. Estimates rely on accurate manual entries.
         """
         buys={};realized=0;vendor_realized=0;buycost=0;sellproceeds=0;unmatched=0;vendor_sold=0
-        for _,_,side,item_id,_,qty,price,fee,_,channel in reversed(self.transactions()):
+        checkpoint = db.execute("SELECT value FROM preferences WHERE key='flat_inventory_at'").fetchone()
+        cutoff = int(checkpoint[0]) if checkpoint and checkpoint[0].isdigit() else None
+        rows = db.execute("""SELECT t.time,t.side,t.item_id,t.qty,t.unit,t.fee,t.channel,e.total
+                             FROM trades t LEFT JOIN automatic_events e ON e.uid=t.event_uid AND e.kind='AH_SELL'
+                             ORDER BY t.time,t.id""")
+        for opened,side,item_id,qty,price,fee,channel,invoice_net in rows:
+            if cutoff is not None and opened > cutoff:
+                buys.clear()
+                cutoff = None
             if side=='BUY':
-                buys.setdefault(item_id,[]).append([qty,price,fee]);buycost+=qty*price+fee
+                buys.setdefault(item_id,[]).append([qty,price,fee,opened]);buycost+=qty*price+fee
                 continue
             amount=qty;knowncost=0;matched=0
             for lot in buys.get(item_id,[]):
@@ -367,15 +382,31 @@ class MarketStore:
             unmatched+=amount
             gross=qty*price
             earned= gross if channel=='VENDOR' else round(gross*.95)
-            net=earned-fee; sellproceeds+=net
+            net=invoice_net if invoice_net is not None else earned-fee
+            sellproceeds+=net
             if matched:
                 matched_revenue=(matched*price if channel=='VENDOR' else round(matched*price*.95))
+                if invoice_net is not None:
+                    matched_revenue=invoice_net*matched//qty
                 profit=matched_revenue-knowncost-(fee if amount==0 else 0)
                 realized+=profit
                 if channel=='VENDOR':vendor_realized+=profit;vendor_sold+=matched
-        holding_qty=sum(q for lots in buys.values() for q,_,_ in lots)
-        holding_cost=sum(q*p+f for lots in buys.values() for q,p,f in lots)
+        if cutoff is not None:
+            buys.clear()
+        positions = {}
+        for item_id, lots in buys.items():
+            remaining = [(q, p, f, t) for q, p, f, t in lots if q > 0]
+            if remaining:
+                positions[item_id] = dict(units=sum(q for q, _, _, _ in remaining),
+                                          cost=sum(q * p + f for q, p, f, _ in remaining),
+                                          opened=remaining[0][3])
+        holding_qty=sum(p['units'] for p in positions.values())
+        holding_cost=sum(p['cost'] for p in positions.values())
+        lost = db.execute("SELECT COALESCE(SUM(total),0) FROM automatic_events WHERE status='confirmed' AND kind='AH_DEPOSIT_LOST'").fetchone()[0]
+        realized-=lost
+        sellproceeds-=lost
         return {'realized':realized,'vendor_realized':vendor_realized,'vendor_units_sold':vendor_sold,
+                'ah_realized':realized-vendor_realized,'positions':positions,
                 'holdings_qty':holding_qty,'holding_cost':holding_cost,
                 'spent':buycost,'sales_net':sellproceeds,'untracked_sell_qty':unmatched}
 

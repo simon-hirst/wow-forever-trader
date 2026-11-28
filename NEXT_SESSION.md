@@ -1,41 +1,30 @@
-# Forever Trader: next-session handoff
+# Forever Trader handoff · 28 November 2026
 
-**World:** WoW Forever 1.60.1, EU Horde PvP. auxForever, AHledger and Auctionator installed.
+## Start here
 
-**Goal:** maximise realised gold. Below-vendor flips first; resale limit orders as the evidence grows.
+The user wants to maximise realised gold on WoW Forever and do as little as possible beyond visiting the auction house, mailbox and merchant. They have already sold their previous stock. The installed desktop app does the analysis and journal work. The addon prepares each eligible buy or post for one real press. A posting warning can require a second press. Repeating the old manual journal and pricing instructions would miss the request.
 
-**Bankroll:** 54s 97c at last saved wallet (2026-11-05), started at 43s 38c.
+On the original machine, read the newest section of the gitignored `HANDOFF.md` for install paths and account state. The resale strategy and the automation changes are committed on `v0.4.0-live`. The project uses stdlib Python, Tk, SQLite, and a Lua addon on the modern Forever client.
 
-## State of v0.4.0
+## What is already working in the simulator
 
-Built and tested in a simulated client that runs the real auxForever, and run live for the first time on 2026-11-05: see "Live validation". A local `HANDOFF.md`, if present, has the full picture.
+- The desktop uses listing depth, estimated recent sales, fees, deposits and a shared resale budget to publish buy limits and exit prices to 24 load-on-demand plan slots. Start with `trader/quant.py` and `trader/strategy.py`.
+- `Snipe.lua` checks a live quote and registers the player's purchase intent. `ForeverTraderBridge.lua` matches actual purchases to wallet evidence. `Trading.lua` joins them and tracks newly acquired stock per character.
+- Opening the mailbox collects eligible auction attachments and sale proceeds serially. A completed collection needs both an inventory or wallet change and a corresponding change in the inbox. Seller invoices record proceeds after removing the refunded deposit. The desktop consumes each receipt UID once across the optical link and SavedVariables.
+- Opening a merchant sells eligible tracked vendor flips. At the AH, the Post button fills in quantity, target price and 12-hour duration for eligible managed commodities. It submits on click. Confirmed returns can become eligible for another listing. A uniquely matched expired deposit is an expense.
+- Newer auxForever can auto-confirm before the Bridge sees a quote. The Bridge now temporarily enables aux's confirmation step while obtaining its own commodity quote and requires a fresh read at selection.
+- `trader/market.py` handles net invoice proceeds, FIFO and the user's empty-inventory checkpoint. `trader/performance.py` consumes AH-sale quantities before matching subsequent vendor sales. Avoid adding a second 5% cut to an invoice.
 
-## Next steps
+## What the next agent should do first
 
-1. Finish anything still open under "Live validation".
-2. Let the data build. Grades move from C to B after a day of AH-open time, and A needs 3 days plus a record of scored calls. Watch "How past calls did" in the report before trusting limits.
-3. Run `/ft-review` in a Claude Code chat, or ask it to watch the exports folder.
+1. Have the player restart WoW once to load the new TOC and `Trading.lua`. The desktop and installed plan files were already updated. Verify the Bridge loaded and the desktop sees the game with the AH open.
+2. Observe one ordinary trader purchase initiated by the player. On opening the mailbox, verify that its attachment reaches the bags and disappears from the inbox. Inspect the character's managed lots if the item has no next action.
+3. For a vendor flip, open the merchant and check the matched bag decrease, wallet increase and single confirmed receipt. For a resale, inspect the prepared quantity, duration, deposit and price, then let the player press Post. Check the listing actually appears among owned auctions.
+4. Follow one real sale or expiry. For a sale, compare the server invoice with the recorded `AH_SELL` total, confirm the position falls by the quantity sold, and reimport the saved data to verify deduplication. For an expiry, check the returned stock and any uniquely matched `AH_DEPOSIT_LOST`. Until actual sales arrive, profitability remains unmeasured.
+5. If progress stalls, inspect the latest `link.log`, `analysis/plan.json`, timestamps, plan expiry, mailbox invoice fields, bag state and AH events. Ambiguous collections and posts can pause or leave units reserved. A missing receipt, a personal item in bags or a disappeared listing alone cannot establish a sale. An exhausted 24-slot session requires a UI reload to read fresh plan files.
 
-## Live validation
+## Verification
 
-First live session, 2026-11-05:
+On 28 November the full suite passed on both the workflow-pinned and installed auxForever releases, **194 tests each**. The new mail, merchant and post paths were exercised in simulation. Live deployment checks covered desktop startup, byte-for-byte addon files, all 24 plan files and zero open positions after reconciliation. Live game interaction and realised profit are the outstanding checks.
 
-- [x] `getfenv` attaches to aux's Sniper (`/ft diag`)
-- [x] Sniper auto-starts when the AH opens
-- [x] Data strip reads: `/ft linktest` gave 149 of 150 frames, none corrupted
-- [x] Full listing arrives over the link (806 frames; one was lost, so it was stored as partial)
-- [x] Plan slots load, and a newer plan loads while the AH stays open (rev 3 to rev 6, no reload)
-- [x] One press buys a stackable through auto-confirm (dozens of buys, no second press needed)
-- [x] A relayed key reaches WoW: posted numpad divide works without focus; F13-F24 are ignored by the game
-- [x] The Windows button buys: a relayed key press counts as a real press
-- [ ] Mouse-wheel notch counts as a press
-- [x] Gear buys, random-suffix items included (one press per auction)
-- [ ] Some listings (all the Scalping Tomahawk variants) failed with "No longer listed"; the `unselectable` log line records why
-- [x] Receipts: each purchase now gets one CONFIRMED receipt at its quoted price (before the fix, every commodity buy went to REVIEW)
-- [x] The addon's own 15-minute full scan fires live (11:35, complete listing of 841 frames)
-
-## Known limits
-
-- The strip must be visible: covered or minimised WoW means no data until it is back.
-- Plan limits refresh about every 10 minutes while the AH is open, 24 times per UI session.
-- Estimated sales cannot see every relist or cancel, so treat them as a guide.
+Run the suite with `python3 -m unittest discover -s tests -t .` after installing `lupa`. Set `FT_AUX_DIR` to the auxForever addon directory. Without both dependencies the integration tests can skip. Start with `tests/test_trading_loop.py`, `tests/test_addon_sim.py` and `tests/test_market_engine.py`. Historical implementation notes and older live results are in the dated local handoff.

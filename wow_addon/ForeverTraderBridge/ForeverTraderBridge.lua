@@ -239,6 +239,7 @@ local function eventRecord(kind,id,qty,total,status,note)
         character=characterID,kind=kind,item_id=id or 0,qty=qty or 0,
         total=total or 0,status=status or 'review',note=note or ''}
     db.activity[#db.activity+1]=record
+    if NS.ManagedReceipt then NS.ManagedReceipt(record) end
     if #db.activity>MAX_EVENTS then table.remove(db.activity,1) end
     -- A confirmed receipt is backed by the actual money and bag/purchase
     -- evidence above. Send it over the link immediately, using the same UID
@@ -250,6 +251,8 @@ local function eventRecord(kind,id,qty,total,status,note)
         NS.Log('FTREC1|'..table.concat(fields,'|'))
     end
 end
+
+NS.RecordTradeReceipt = eventRecord
 
 local function settleMerchant(final)
     if merchantMoney==nil then return end

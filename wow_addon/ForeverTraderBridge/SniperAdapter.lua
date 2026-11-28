@@ -791,31 +791,28 @@ local function installHooks(env)
     end
 
     local itemFacts, judge = env.item_facts, env.judge
-    local judging
+    local judging, judgingID
     env.item_facts = function(key, itemID)
-        judging = NS.Plan.For(itemID)
+        judging, judgingID = NS.Plan.For(itemID), itemID
         return itemFacts(key, itemID)
     end
-    -- "bets off" previously filtered only the Confirm button, while auxForever
-    -- still opened every usual-price/plan candidate. Each live item check costs
-    -- another server request (14.4s on a five-priority browse). In vendor-only
-    -- mode, skip those checks BEFORE opening auctions, and reject unaffordable
-    -- minima. The cheapest browse price is not necessarily a buyout, so aux's
-    -- normal live recheck remains mandatory for every approved candidate.
-    env.judge = function(price, usual, vendor, days, percent, minProfit)
-        local reason, profit, pct = judge(price, usual, vendor, days, percent, minProfit)
-        if not NS.Settings().bets then
-            if reason ~= 'vendor' then return nil end
-            local free = GetMoney() - NS.EffectiveReserve()
-            if not price or price > free then return nil end
-            return reason, profit, pct
-        end
-        if reason then return reason, profit, pct end
+    -- Keep aux's vendor rule. Resale candidates must pass the desktop plan
+    -- before an item search can use a request on them.
+    env.judge = function(price, usual, vendor, days, percent, minProfit, market)
+        if not price or price <= 0 then return nil end
+        local free = GetMoney() - NS.EffectiveReserve()
+        if price > free then return nil end
+        local reason, profit, pct = judge(price, usual, vendor, days, percent, minProfit, market)
+        if reason == 'vendor' then return reason, profit, pct end
+        if not NS.Settings().bets or vendor == nil or price < vendor then return nil end
         local entry = judging
-        if entry and price and price > 0 and price <= entry.l then
+        if entry and price <= entry.l
+            and (entry.q <= 0 or NS.Snipe.Held(judgingID) < entry.q)
+            and price + entry.d <= free * (NS.Plan.spec or NS.Settings().spec)
+            and (not entry.e or not market or market >= entry.t * 0.9) then
             local target = entry.t > 0 and entry.t or entry.l
             local reference = entry.f > 0 and entry.f or target
-            return 'plan', math.max(1, math.floor(target * 0.95) - price), math.floor(100 * price / reference + 0.5)
+            return 'plan', math.max(1, (entry.e or math.floor(target * 0.95)) - price), math.floor(100 * price / reference + 0.5)
         end
     end
 end

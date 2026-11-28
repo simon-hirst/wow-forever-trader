@@ -430,6 +430,18 @@ class PlanFile(unittest.TestCase):
                                                           items=sim.lua.table_from({LINEN: sim.lua.table(l=17)})))
         self.assertIsNone(sim.bridge_ns.Plan.For(LINEN))
 
+    def test_a_fresh_plan_can_renew_the_same_orders(self):
+        sim = WowSim()
+        sim.load_bridge()
+        sim.login()
+        now = sim.g['GetServerTime']()
+        receive = sim.g['ForeverTrader_ReceivePlan']
+        items = sim.lua.table_from({LINEN: sim.lua.table(l=17, q=10)})
+        receive(sim.lua.table(rev=1, ts=now - 100, expires=now - 1, items=items))
+        self.assertIsNone(sim.bridge_ns.Plan.For(LINEN))
+        receive(sim.lua.table(rev=1, ts=now, expires=now + 100, items=items))
+        self.assertEqual(sim.bridge_ns.Plan.For(LINEN).l, 17)
+
 
 @unittest.skipUnless(HAVE_LUA, 'needs lupa')
 class Sizing(unittest.TestCase):
@@ -474,6 +486,13 @@ class Sizing(unittest.TestCase):
         deal = self.deal('plan', 0, self.tiers((10, 1000)))
         self.assertEqual(self.size(deal, 100000, 500, 0.25, plan, 25)[0], 5)
         self.assertEqual(self.size(deal, 100000, 500, 0.25, plan, 30), (0, 0, 0))
+
+    def test_resale_tiers_respect_the_limit_and_reserve_deposits(self):
+        plan = self.sim.lua.table(l=15, q=20, t=25, e=20, d=2)
+        deal = self.deal('plan', 0, self.tiers((10, 5), (16, 10)))
+        self.assertEqual(self.size(deal, 700, 500, 0.25, plan), (4, 40, 40))
+        self.assertEqual(self.size(deal, 1000, 500, 0.25, plan), (5, 50, 50))
+        self.assertEqual(self.size(deal, 1000, 500, 0.25, None), (0, 0, 0))
 
     def test_below_vendor_ignores_what_was_bought_before(self):
         plan = self.sim.lua.table(l=15, q=30, t=20, f=20)
@@ -830,7 +849,7 @@ class ConfirmWithRealAux(unittest.TestCase):
         self.assertTrue(selection is not None)
         self.assertTrue(self.sim.lua.eval('function(a,b) return a == b end')(selection.record, magic))
 
-    def test_vendor_only_skips_usual_deals_before_individual_verification(self):
+    def test_resale_requires_a_plan_before_individual_verification(self):
         self.start()
         self.sim.run(1)  # the adapter attaches 0.3s after AH opens
         judge = self.ns.Aux.env.judge
@@ -838,7 +857,7 @@ class ConfirmWithRealAux(unittest.TestCase):
         self.assertIsNone(judge(10, 100, 0, 3, 60, 1))
         self.assertEqual(judge(10, 100, 13, 3, 60, 1)[0], 'vendor')
         self.ns.Settings().bets = True
-        self.assertEqual(judge(10, 100, 0, 3, 60, 1)[0], 'usual')
+        self.assertIsNone(judge(10, 100, 0, 3, 60, 1))
 
     def test_vendor_only_skips_unaffordable_browse_minimum(self):
         self.start()
@@ -1258,6 +1277,18 @@ class ConfirmWithRealAux(unittest.TestCase):
         self.assertEqual(len(self.sim.bought()), 1)
         saved = self.sim.lua.eval('ForeverTraderBridgeDB')
         self.assertEqual(saved.held[CLOAK].n, 60)
+
+    def test_expired_plan_cannot_buy_an_already_displayed_offer(self):
+        self.sim.set_commodity(CLOAK, [(15, 5), (30, 100)])
+        self.sim.g['ForeverTrader_ReceivePlan'](self.sim.lua.table(
+            rev=3, ts=self.sim.g['GetServerTime'](),
+            expires=self.sim.g['GetServerTime']() + 15, items=self.sim.lua.table_from({
+                CLOAK: self.sim.lua.table(l=20, q=5, t=28, f=28, e=24, d=1, h=3)})))
+        self.start()
+        self.wait_ready()
+        self.sim.run(16)
+        self.sim.press()
+        self.assertEqual(self.sim.bought(), [])
 
     def test_with_bets_off_only_below_vendor_deals_are_offered(self):
         self.sim.set_commodity(CLOAK, [(15, 500)])

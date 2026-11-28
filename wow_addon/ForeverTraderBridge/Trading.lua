@@ -1,0 +1,374 @@
+-- Auction invoices identify the transaction. Only purchases made through the
+-- trader and collected into bags become managed stock on this character.
+local _, NS = ...
+local AH, Bags = C_AuctionHouse, C_Container
+local offers, mailOpen, merchantOpen = {}, false, false
+local pendingMail, post, button, merchantWait
+local pauseMail, pausePost, pauseMerchant = false, false, false
+local nextTick = 0
+
+local function stock()
+    local db = ForeverTraderBridgeDB
+    local key = UnitName('player') .. '-' .. GetRealmName()
+    db.trading = db.trading or {}
+    db.trading[key] = db.trading[key] or {waiting={}, lots={}}
+    return db.trading[key]
+end
+
+function NS.RememberOffer(deal, quantity, cost)
+    local now = GetTime()
+    for i=#offers,1,-1 do
+        if now-offers[i].at > 90 then table.remove(offers,i) end
+    end
+    local offer = {id=deal.item_id, n=quantity, cost=cost, at=now,
+        route=deal.deal_reason=='vendor' and 'vendor' or 'resale', commodity=deal.commodity and true or false}
+    offers[#offers+1]=offer
+    return offer
+end
+
+function NS.ManagedReceipt(row)
+    if row.kind ~= 'AH_BUY' or row.status ~= 'confirmed' then return end
+    for i=#offers,1,-1 do
+        local o = offers[i]
+        if o.id==row.item_id and o.n==row.qty and o.cost==row.total and GetTime()-o.at<=90 then
+            local waiting = stock().waiting
+            o.ts,o.units = NS.Now(),o.n
+            waiting[#waiting+1] = table.remove(offers,i)
+            return
+        end
+    end
+end
+
+local function bagCount(id)
+    if not Bags or not Bags.GetContainerItemInfo then return 0 end
+    local n = 0
+    for bag=0,4 do
+        for slot=1,Bags.GetContainerNumSlots(bag) do
+            local info=Bags.GetContainerItemInfo(bag,slot)
+            if info and info.itemID==id then n=n+info.stackCount end
+        end
+    end
+    return n
+end
+
+local function returnSubject(subject, name)
+    for _,template in ipairs({AUCTION_EXPIRED_MAIL_SUBJECT or 'Auction expired: %s',
+                              AUCTION_REMOVED_MAIL_SUBJECT or 'Auction cancelled: %s'}) do
+        local prefix=template:match('^(.-)%%s')
+        if prefix and #prefix>0 and subject:sub(1,#prefix)==prefix and subject:find(name,#prefix+1,true) then return true end
+    end
+end
+
+local function readMail(index)
+    local _,_,_,subject,money,cod,_,attachments,_,_,_,canReply=GetInboxHeaderInfo(index)
+    if not subject or (cod or 0)>0 then return end
+    local kind,name,_,bid,buyout,deposit,cut,_,_,_,quantity=GetInboxInvoiceInfo(index)
+    local gross=(bid and bid>0) and bid or buyout
+    if kind=='seller' and money and money>0 and quantity and quantity>0 and name and deposit and cut
+        and gross and gross-cut+deposit==money and gross>cut then
+        local _,link=NS.GetItemInfo(name)
+        local id=link and tonumber(link:match('item:(%d+)'))
+        if not id and C_Item and C_Item.GetItemInfoInstant then id=C_Item.GetItemInfoInstant(name) end
+        if not id then
+            for _,lot in ipairs(stock().lots) do
+                if lot.name==name then id=lot.id; break end
+            end
+        end
+        if id then return {kind='sale',id=id,n=quantity,money=money,net=gross-cut,refund=deposit} end
+    elseif attachments and attachments~=0 and GetInboxItem then
+        local item,id,_,n=GetInboxItem(index,1)
+        if not id or not n or n<1 then return end
+        local returned=not canReply and item and returnSubject(subject,item)
+        if kind=='buyer' or returned then
+            return {kind=returned and 'return' or 'buy',id=id,n=n,cost=gross,
+                    link=GetInboxItemLink and GetInboxItemLink(index,1)}
+        end
+    end
+end
+
+local function sameMail(a,b)
+    return a and b and a.kind==b.kind and a.id==b.id and a.n==b.n and a.money==b.money and a.cost==b.cost
+end
+
+local function copies(mail)
+    local n=0
+    for i=1,GetInboxNumItems() do
+        if sameMail(readMail(i),mail) then n=n+1 end
+    end
+    return n
+end
+
+local function pruneStock()
+    local s=stock()
+    for i=#s.lots,1,-1 do
+        local lot=s.lots[i]
+        if lot.n==0 and lot.listed==0 and (not post or post.lot~=lot) then table.remove(s.lots,i) end
+    end
+    for i=#s.waiting,1,-1 do
+        if NS.Now()-s.waiting[i].ts>31*86400 then table.remove(s.waiting,i) end
+    end
+end
+
+local function delivered(m)
+    local s=stock()
+    if m.kind=='sale' then
+        NS.RecordTradeReceipt('AH_SELL',m.id,m.n,m.net,'confirmed','Collected auction invoice net of commission and returned deposit')
+    elseif m.kind=='buy' then
+        for i,o in ipairs(s.waiting) do
+            if o.id==m.id and o.n>=m.n and (not m.cost or m.cost==0 or o.cost==m.cost or o.cost*m.n==m.cost*o.units) and (o.commodity or m.link) then
+                s.lots[#s.lots+1]={id=m.id,n=m.n,route=o.route,link=not o.commodity and m.link or nil,
+                                    cost=o.cost, units=o.units, listed=0, name=NS.GetItemInfo(m.id)}
+                o.n=o.n-m.n
+                if o.n==0 then table.remove(s.waiting,i) end
+                break
+            end
+        end
+    end
+    if m.kind=='sale' or m.kind=='return' then
+        local listings=0
+        for _,lot in ipairs(s.lots) do
+            if lot.id==m.id and lot.listed>0 then listings=listings+1 end
+        end
+        local left=m.n
+        for _,lot in ipairs(s.lots) do
+            if lot.id==m.id and lot.listed>0 then
+                local qty=math.min(left,lot.listed)
+                if listings~=1 then
+                    lot.deposit=nil
+                elseif m.kind=='return' and qty==lot.listed and qty==m.n and (lot.deposit or 0)>0 then
+                    NS.RecordTradeReceipt('AH_DEPOSIT_LOST',lot.id,qty,lot.deposit,'confirmed','Matched returned auction to its deposit debit')
+                    lot.deposit=nil
+                elseif m.kind=='sale' and lot.deposit and qty==m.n and m.refund<=lot.deposit then
+                    lot.deposit=lot.deposit-m.refund
+                else
+                    lot.deposit=nil
+                end
+                lot.listed=lot.listed-qty
+                if m.kind=='return' then lot.n=lot.n+qty end
+                left=left-qty
+                if left==0 then break end
+            end
+        end
+    end
+end
+
+local function mailTick()
+    if not (GetInboxNumItems and GetInboxInvoiceInfo and GetInboxHeaderInfo) or pauseMail then return end
+    if pendingMail then
+        local m=pendingMail
+        local changed=(m.kind=='sale' and GetMoney()-m.before==m.money)
+            or (m.kind~='sale' and bagCount(m.id)-m.before==m.n)
+        if changed and copies(m)<m.copies then
+            pendingMail=nil
+            delivered(m)
+            pruneStock()
+        elseif GetTime()-m.at>12 then
+            pauseMail=true
+            NS.Log('auction mail paused while waiting for confirmed collection')
+        end
+        return
+    end
+    if C_Mail and C_Mail.IsCommandPending and C_Mail.IsCommandPending() then return end
+    for i=GetInboxNumItems(),1,-1 do
+        local m=readMail(i)
+        if m then
+            local take
+            if m.kind=='sale' then take=TakeInboxMoney else take=TakeInboxItem end
+            if not take then return end
+            m.before=m.kind=='sale' and GetMoney() or bagCount(m.id)
+            m.copies,m.at=copies(m),GetTime()
+            pendingMail=m
+            if m.kind=='sale' then take(i) else take(i,1) end
+            return
+        end
+    end
+end
+
+local function findSlot(lot,whole)
+    if not Bags or not Bags.GetContainerItemInfo then return end
+    for bag=0,4 do
+        for slot=1,Bags.GetContainerNumSlots(bag) do
+            local info=Bags.GetContainerItemInfo(bag,slot)
+            if info and info.itemID==lot.id and not info.isLocked and (not lot.link or lot.link==info.hyperlink)
+                and (not whole or info.stackCount<=lot.n) then return bag,slot,info end
+        end
+    end
+end
+
+-- Selling at an NPC acts on a whole slot. Separate the bought quantity
+-- into an empty compatible slot when personal items share the same stack.
+local function splitForMerchant(lot)
+    if not (GetCursorInfo and Bags.SplitContainerItem and Bags.PickupContainerItem) or GetCursorInfo() then return end
+    local bag,slot,info=findSlot(lot,false)
+    if not bag or info.stackCount<=lot.n then return end
+    for dest=0,4 do
+        local family
+        if Bags.GetContainerNumFreeSlots then family=select(2,Bags.GetContainerNumFreeSlots(dest)) end
+        if dest==bag or dest==0 or family==0 then
+            for free=1,Bags.GetContainerNumSlots(dest) do
+                if not Bags.GetContainerItemInfo(dest,free) then
+                    Bags.SplitContainerItem(bag,slot,lot.n)
+                    local kind,id=GetCursorInfo()
+                    if kind=='item' and id==lot.id then
+                        Bags.PickupContainerItem(dest,free)
+                    end
+                    -- Wait for the split to land before attempting a sale.
+                    if GetCursorInfo() then pauseMerchant=true end
+                    nextTick=GetTime()+1
+                    return true
+                end
+            end
+        end
+    end
+end
+
+local function merchantTick()
+    if pauseMerchant or not Bags or not Bags.UseContainerItem then return end
+    if merchantWait then
+        local w=merchantWait
+        if w.before-bagCount(w.lot.id)==w.n and GetMoney()-w.money==w.payout then
+            merchantWait=nil
+            pruneStock()
+        elseif GetTime()-w.at>8 then pauseMerchant=true end
+        return
+    end
+    for _,lot in ipairs(stock().lots) do
+        if lot.n>0 and lot.route=='vendor' then
+            local bag,slot,info=findSlot(lot,true)
+            if not bag and splitForMerchant(lot) then return end
+            if bag then
+                local unit=select(11,NS.GetItemInfo(info.hyperlink or lot.id))
+                if unit and unit*lot.units>lot.cost then
+                    merchantWait={lot=lot,n=info.stackCount,before=bagCount(lot.id),money=GetMoney(),
+                                  payout=unit*info.stackCount,at=GetTime()}
+                    lot.n=lot.n-info.stackCount
+                    Bags.UseContainerItem(bag,slot)
+                    return
+                end
+            end
+        end
+    end
+end
+
+local function candidate()
+    if not NS.AuctionHouseOpen or not NS.Plan.expires or NS.Now()>NS.Plan.expires or not NS.Settings().auto
+        or not ItemLocation or not AH.PostCommodity or not AH.CalculateCommodityDeposit then return end
+    local s=stock()
+    if s.exitExpiry~=NS.Plan.expires then s.exitExpiry,s.posted=NS.Plan.expires,{} end
+    for _,lot in ipairs(s.lots) do
+        local exit=NS.Plan.exits and NS.Plan.exits[lot.id]
+        if not exit and lot.route=='resale' then
+            local order=NS.Plan.For(lot.id)
+            if order and order.e and order.t>0 then exit={p=order.t,q=order.q} end
+        end
+        if lot.n>0 and lot.route=='resale' and exit and exit.p>0 then
+            local bag,slot,info=findSlot(lot,false)
+            if bag then
+                local n=math.min(lot.n,info.stackCount,exit.q-(s.posted[lot.id] or 0))
+                if n>0 then
+                    local deposit=AH.CalculateCommodityDeposit(lot.id,1,n)
+                    if deposit and GetMoney()-deposit>=NS.EffectiveReserve() then
+                        return {lot=lot,n=n,p=exit.p,bag=bag,slot=slot,expiry=NS.Plan.expires,deposit=deposit}
+                    end
+                end
+            end
+        end
+    end
+end
+
+local function postClick()
+    if not NS.AuctionHouseOpen or pausePost or not NS.Settings().auto then return end
+    if post and post.warning then
+        local info=Bags.GetContainerItemInfo(post.bag,post.slot)
+        if not AH.ConfirmPostCommodity or NS.Now()>post.expiry or NS.Plan.ts~=post.planTime
+            or not info or info.itemID~=post.lot.id or info.stackCount<post.n then return end
+        local deposit=AH.CalculateCommodityDeposit(post.lot.id,1,post.n)
+        if not deposit or GetMoney()-deposit<NS.EffectiveReserve() then return end
+        post.warning=false
+        AH.ConfirmPostCommodity(post.loc,1,post.n,post.p)
+    elseif not post then
+        if NS.Snipe.state.phase~=NS.Snipe.PHASE.IDLE then return end
+        local c=candidate()
+        if not c or button.offerId~=c.lot.id or button.price~=c.p or button.qty~=c.n then return end
+        if AH.IsThrottledMessageSystemReady and not AH.IsThrottledMessageSystemReady() then return end
+        c.loc=ItemLocation:CreateFromBagAndSlot(c.bag,c.slot)
+        c.before,c.at,c.money,c.planTime=bagCount(c.lot.id),GetTime(),GetMoney(),NS.Plan.ts
+        -- Reserve before submission. A late response or reload cannot submit the same stock twice.
+        c.lot.n=c.lot.n-c.n
+        post=c
+        local warning=AH.PostCommodity(c.loc,1,c.n,c.p)
+        if post==c and warning then c.warning=true end
+    end
+end
+
+local function postTick()
+    if post and post.created and post.before-bagCount(post.lot.id)>=post.n then
+        local lot=post.lot
+        if lot.listed==0 and post.money-GetMoney()==post.deposit then
+            lot.deposit=post.deposit
+        else
+            lot.deposit=nil
+        end
+        lot.listed=lot.listed+post.n
+        local s=stock()
+        s.posted[lot.id]=(s.posted[lot.id] or 0)+post.n
+        post=nil
+    end
+    if post and GetTime()-post.at>15 then pausePost=true end
+    local c
+    if not pausePost and NS.Settings().auto then
+        if post then c=post.warning and post or nil else c=candidate() end
+    end
+    if not c then if button then button:Hide() end return end
+    if not button then
+        button=CreateFrame('Button','ForeverTraderPostButton',UIParent,'UIPanelButtonTemplate')
+        button:SetSize(340,34)
+        button:SetPoint('BOTTOM',UIParent,'BOTTOM',0,140)
+        button:SetFrameStrata('DIALOG')
+        button:SetScript('OnClick',postClick)
+    end
+    button.offerId,button.price,button.qty=c.lot.id,c.p,c.n
+    button:SetText(string.format('%s %d x %s @ %s',post and 'Confirm post' or 'Post',c.n,
+        NS.GetItemInfo(c.lot.id) or ('#'..c.lot.id),NS.Snipe.Coin(c.p)))
+    button:Show()
+end
+
+local f=CreateFrame('Frame')
+for _,event in ipairs({'MAIL_SHOW','MAIL_CLOSED','MAIL_FAILED','MERCHANT_SHOW','MERCHANT_CLOSED',
+    'AUCTION_HOUSE_SHOW','AUCTION_HOUSE_CLOSED','AUCTION_HOUSE_POST_WARNING','AUCTION_HOUSE_AUCTION_CREATED','AUCTION_HOUSE_SHOW_ERROR'}) do
+    NS.Listen(f,event)
+end
+f:SetScript('OnEvent',function(_,event)
+    if event=='MAIL_SHOW' then
+        mailOpen,pauseMail=true,false
+        NS.Link.Open()
+    elseif event=='MAIL_CLOSED' then
+        mailOpen=false
+        if pendingMail then mailTick() end
+        pendingMail=nil
+        if not NS.Settings().walletStream then NS.Link.Close() end
+    elseif event=='MAIL_FAILED' then pendingMail,pauseMail=nil,true
+    elseif event=='MERCHANT_SHOW' then merchantOpen,pauseMerchant=true,false
+    elseif event=='MERCHANT_CLOSED' then
+        merchantOpen=false
+        if merchantWait then merchantTick() end
+        merchantWait=nil
+    elseif event=='AUCTION_HOUSE_SHOW' then pausePost=false
+    elseif event=='AUCTION_HOUSE_CLOSED' then
+        if post then postTick() end
+        -- The server still required its second press when this visit ended.
+        if post and post.warning and not post.created then post.lot.n=post.lot.n+post.n end
+        post=nil
+        if button then button:Hide() end
+    elseif event=='AUCTION_HOUSE_POST_WARNING' and post then post.warning=true
+    elseif event=='AUCTION_HOUSE_AUCTION_CREATED' and post then post.created=true
+    elseif event=='AUCTION_HOUSE_SHOW_ERROR' and post then
+        -- A generic AH error may belong to another request. Keep the reservation.
+        pausePost=true
+    end
+end)
+f:SetScript('OnUpdate',function()
+    if not (mailOpen or merchantOpen or NS.AuctionHouseOpen) or GetTime()<nextTick or not NS.Settings().auto then return end
+    nextTick=GetTime()+0.5
+    if mailOpen then mailTick() elseif merchantOpen then merchantTick() elseif NS.AuctionHouseOpen then postTick() end
+end)
