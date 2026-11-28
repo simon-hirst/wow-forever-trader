@@ -1,3 +1,12 @@
+# Forever Trader handoff · 28 November 2026, evening
+
+Account and machine details are in the gitignored `HANDOFF.md`. Read its newest section first.
+
+- Sales estimate fixed (`trader/marketdata.py`): cut-short "full" listings are rejected and removed, flows need listings ≤30 min apart and of similar size, relists are matched by auction row, and one interval can't dominate the rate (`quant.burst_cap`). Snapshots still can't separate sales from cancel-and-repost, so the first real resale posts are the calibration.
+- Forever auction durations are 2h/8h/24h. The Post button now uses 8h (`POST_DURATION` in Trading.lua). `quant.LISTING_HOURS` and the deposit rate still assume 12h, and the fix waits on a measured deposit.
+- Live loop: buying and stock tracking work in game. Mail pickup and merchant sells are next.
+- Decided: Tailoring now; the main's herbs are mailed to the bank alt; next builds are herb selling, then the Tailoring planner.
+
 # Forever Trader handoff · 28 November 2026, later session
 
 Account and machine details are in the gitignored `HANDOFF.md`. Read its newest section first.

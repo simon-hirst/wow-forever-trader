@@ -60,7 +60,7 @@ class TradingLoop(unittest.TestCase):
             ItemLocation={CreateFromBagAndSlot=function() return {} end}
             C_AuctionHouse.CalculateCommodityDeposit=function() return 1 end
             C_AuctionHouse.PostCommodity=function(loc,duration,n,price)
-                assert(__hardware and duration==1 and price==100 and n==3)
+                assert(__hardware and duration==2 and price==100 and n==3)
                 posts=posts+1
                 bagqty=bagqty-n
                 __money=__money-1

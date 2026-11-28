@@ -7,6 +7,14 @@ local pendingMail, post, button, merchantWait
 local pauseMail, pausePost, pauseMerchant = false, false, false
 local nextTick = 0
 local lastReady
+-- Forever lists for 2, 8 or 24 hours (AUCTION_DURATION_ONE..THREE), not retail's 12/24/48.
+-- 8 hours outlasts a round of undercuts without paying the 24-hour deposit.
+local POST_DURATION = 2
+local DURATION_LABELS = {'AUCTION_DURATION_ONE', 'AUCTION_DURATION_TWO', 'AUCTION_DURATION_THREE'}
+
+local function durationLabel()
+    return _G[DURATION_LABELS[POST_DURATION]] or '8 Hours'
+end
 
 local function label(id, n)
     return string.format('%s x%d', NS.GetItemInfo(id) or ('#'..tostring(id)), n or 0)
@@ -287,7 +295,7 @@ local function candidate()
             if bag then
                 local n=math.min(lot.n,info.stackCount,exit.q-(s.posted[lot.id] or 0))
                 if n>0 then
-                    local deposit=AH.CalculateCommodityDeposit(lot.id,1,n)
+                    local deposit=AH.CalculateCommodityDeposit(lot.id,POST_DURATION,n)
                     if deposit and GetMoney()-deposit>=NS.EffectiveReserve() then
                         return {lot=lot,n=n,p=exit.p,bag=bag,slot=slot,expiry=NS.Plan.expires,deposit=deposit}
                     end
@@ -303,11 +311,11 @@ local function postClick()
         local info=Bags.GetContainerItemInfo(post.bag,post.slot)
         if not AH.ConfirmPostCommodity or NS.Now()>post.expiry or NS.Plan.ts~=post.planTime
             or not info or info.itemID~=post.lot.id or info.stackCount<post.n then return end
-        local deposit=AH.CalculateCommodityDeposit(post.lot.id,1,post.n)
+        local deposit=AH.CalculateCommodityDeposit(post.lot.id,POST_DURATION,post.n)
         if not deposit or GetMoney()-deposit<NS.EffectiveReserve() then return end
         post.warning=false
         NS.Log('post: confirming '..label(post.lot.id,post.n)..' @ '..NS.Snipe.Coin(post.p))
-        AH.ConfirmPostCommodity(post.loc,1,post.n,post.p)
+        AH.ConfirmPostCommodity(post.loc,POST_DURATION,post.n,post.p)
     elseif not post then
         if NS.Snipe.state.phase~=NS.Snipe.PHASE.IDLE then return end
         local c=candidate()
@@ -319,7 +327,7 @@ local function postClick()
         c.lot.n=c.lot.n-c.n
         post=c
         NS.Log('post: submitting '..label(c.lot.id,c.n)..' @ '..NS.Snipe.Coin(c.p)..', deposit '..NS.Snipe.Coin(c.deposit))
-        local warning=AH.PostCommodity(c.loc,1,c.n,c.p)
+        local warning=AH.PostCommodity(c.loc,POST_DURATION,c.n,c.p)
         if post==c and warning then c.warning=true end
     end
 end
@@ -333,7 +341,7 @@ local function postTick()
             lot.deposit=nil
         end
         lot.listed=lot.listed+post.n
-        NS.Log('post: listed '..label(lot.id,post.n)..' @ '..NS.Snipe.Coin(post.p)..' for 12h')
+        NS.Log('post: listed '..label(lot.id,post.n)..' @ '..NS.Snipe.Coin(post.p)..' for '..durationLabel())
         local s=stock()
         s.posted[lot.id]=(s.posted[lot.id] or 0)+post.n
         post=nil
