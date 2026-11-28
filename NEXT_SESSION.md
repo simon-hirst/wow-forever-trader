@@ -1,3 +1,12 @@
+# Forever Trader handoff · 28 November 2026, later session
+
+Account and machine details are in the gitignored `HANDOFF.md`. Read its newest section first.
+
+- Added since the section below: a minimum profit for below-vendor flips (10c per press and 3% per unit; `/ft minprofit`), step-by-step trading logs in `Trading.lua`, and `/ft stock`. 197 tests pass on pinned and installed auxForever.
+- The live trading loop (mail pickup, merchant sells, Post button) still hasn't run in the real game. It needs one full WoW restart.
+- Top bug: the sales-volume estimate (`trader/marketdata.py` flows, used by `trader/quant.py`) is far too high, so resale-bet sizing can't be trusted until it's fixed.
+- Profession direction: Tailoring on the trading alt (Mooncloth cooldown, rising prices), with the second profession decided from price trends after raids open on 9 Dec 2026. Avoid professions whose products are trending down.
+
 # Forever Trader handoff · 28 November 2026
 
 ## Start here
