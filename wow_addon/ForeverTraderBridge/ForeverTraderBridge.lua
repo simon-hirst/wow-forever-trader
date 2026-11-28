@@ -148,6 +148,15 @@ local auctionCache = {}
 local commodityIntent, lastQuote, lastCommodity
 local characterID = 'Unknown'
 
+-- Forever reports a name's second part as the realm ("Wut Bank" is Wut-Bank), and only once
+-- login has finished. Until then every "Wut ..." would share one key, so nothing is keyed yet.
+function NS.CharacterKey()
+    local name=UnitName and UnitName('player')
+    local realm=GetRealmName and GetRealmName() or ''
+    if not name or name=='' or name==UNKNOWNOBJECT or realm=='' then return nil end
+    return name..'-'..realm
+end
+
 local function bagSnapshot()
     local contents, prices = {}, {}
     for bag=0,4 do
@@ -217,7 +226,8 @@ end
 
 local function recordWallet()
     local db=ensureTxnDB()
-    if not db or not GetMoney then return end
+    characterID=NS.CharacterKey() or characterID
+    if not db or not GetMoney or characterID=='Unknown' then return end
     local money=GetMoney()
     local previous=db.wallets[characterID]
     if not previous or previous.copper~=money then
@@ -235,6 +245,7 @@ local function eventRecord(kind,id,qty,total,status,note)
     local db=ensureTxnDB()
     if not db then return end
     db.activity_seq=db.activity_seq+1
+    characterID=NS.CharacterKey() or characterID
     local record={uid=tostring(db.activity_seq),ts=time(),
         character=characterID,kind=kind,item_id=id or 0,qty=qty or 0,
         total=total or 0,status=status or 'review',note=note or ''}
@@ -451,9 +462,7 @@ for _,ev in ipairs({
 
 txnFrame:SetScript('OnEvent',function(_,event,...)
     if event=='PLAYER_LOGIN' or event=='PLAYER_ENTERING_WORLD' then
-        local name=UnitName('player') or 'Unknown'
-        local server=GetRealmName and GetRealmName() or 'PvP'
-        characterID=name..'-'..server
+        characterID=NS.CharacterKey() or 'Unknown'
         previousMoney=GetMoney()
         recordWallet()
     elseif event=='AUCTION_HOUSE_SHOW' then

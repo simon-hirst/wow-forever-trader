@@ -42,6 +42,14 @@ class ResaleCalibration(unittest.TestCase):
                              (5, 2, 1, 2, 190, 2))
             self.assertEqual(store.ledger()['holdings_qty'], 0)
 
+    def test_cash_is_the_trading_characters_even_after_another_logs_in(self):
+        with tempfile.TemporaryDirectory() as tmp, MarketStore(Path(tmp)) as store:
+            ts = 1795870000
+            store.ingest_activity({'activity': [parse_live_receipt(f'FTREC1|1|{ts}|Wut-Bank|AH_BUY|123|1|50|confirmed')],
+                                   'wallets': [dict(character='Wut-Bank', copper=626949, ts=ts),
+                                               dict(character='Wut-The', copper=204030, ts=ts + 60)]})
+            self.assertEqual(store.latest_wallet()[:2], ('Wut-Bank', 626949))
+
     def test_mailed_in_herbs_cost_nothing_so_their_sales_are_all_profit(self):
         from trader import strategy
         with tempfile.TemporaryDirectory() as tmp, MarketStore(Path(tmp)) as store:
@@ -297,6 +305,26 @@ class TradingLoop(unittest.TestCase):
         self.sim.run(2)
         self.assertEqual((self.sim.lua.eval('posted.n'), self.sim.lua.eval('posted.price')), (25, 50))
         self.assertEqual([(r.qty, r.total) for r in activity.values() if r.kind == 'AH_POST'], [(25, 1250)])
+
+    def test_two_characters_named_wut_keep_separate_wallets_and_stock(self):
+        # Forever: "Wut Bank" and "Wut The" both report UnitName "Wut"; the realm is the second
+        # word, and it is blank while logging in (seen live 28 Nov 2026).
+        db = self.sim.g['ForeverTraderBridgeDB']
+        self.sim.lua.execute("""
+            ForeverTraderBridgeDB.wallets, ForeverTraderBridgeDB.trading = {}, {}
+            function UnitName() return 'Wut' end
+            function GetRealmName() return '' end
+            __money=2000
+            __fire('PLAYER_LOGIN')
+            __fire('PLAYER_ENTERING_WORLD')
+        """)
+        self.assertEqual(list(db.wallets.keys()), [])
+        self.sim.lua.execute("function GetRealmName() return 'Bank' end; __money=6000; __fire('PLAYER_MONEY')")
+        self.purchase('vendor', 18)
+        self.sim.lua.execute("function GetRealmName() return 'The' end; __fire('PLAYER_ENTERING_WORLD'); __money=2000; __fire('PLAYER_MONEY')")
+        self.assertEqual({k: w.copper for k, w in db.wallets.items()}, {'Wut-Bank': 6000 + 0, 'Wut-The': 2000})
+        self.assertEqual(sorted(db.trading.keys()), ['Wut-Bank'])
+        self.assertEqual(list(self.ns.TradingStatus().values()), ['no managed stock on this character'])
 
     def test_stock_status_lists_managed_lots_and_log_explains_steps(self):
         self.assertEqual(list(self.ns.TradingStatus().values()), ['no managed stock on this character'])

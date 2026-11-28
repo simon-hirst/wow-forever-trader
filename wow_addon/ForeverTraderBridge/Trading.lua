@@ -36,7 +36,9 @@ end
 
 local function stock()
     local db = ForeverTraderBridgeDB
-    local key = UnitName('player') .. '-' .. GetRealmName()
+    local key = NS.CharacterKey()
+    -- Before login finishes the key is unknown; nothing is traded then, so keep nothing.
+    if not key then return {waiting={}, lots={}, posted={}} end
     db.trading = db.trading or {}
     db.trading[key] = db.trading[key] or {waiting={}, lots={}}
     return db.trading[key]

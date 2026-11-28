@@ -338,8 +338,17 @@ class MarketStore:
     def recent_snipe_attempts(self,limit=300):
         return performance.attempts(self.db,limit)
 
+    def trading_character(self):
+        """The character that trades: the one on the newest AH or merchant receipt."""
+        row=self.db.execute("""SELECT character FROM automatic_events WHERE kind IN
+            ('AH_BUY','AH_SELL','AH_POST','VENDOR_SELL') ORDER BY time DESC, CAST(uid AS INTEGER) DESC LIMIT 1""").fetchone()
+        return row[0] if row else None
+
     def latest_wallet(self):
-        return self.db.execute('SELECT character,copper,seen_at FROM wallets ORDER BY seen_at DESC LIMIT 1').fetchone()
+        # Another character (the main mailing herbs) may have been seen since; cash is the trader's.
+        trader=self.trading_character()
+        row=trader and self.db.execute('SELECT character,copper,seen_at FROM wallets WHERE character=?',(trader,)).fetchone()
+        return row or self.db.execute('SELECT character,copper,seen_at FROM wallets ORDER BY seen_at DESC LIMIT 1').fetchone()
 
     def recent_wallet_changes(self,limit=250):
         return self.db.execute('''SELECT uid,character,ts,copper,delta,context
