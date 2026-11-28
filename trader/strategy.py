@@ -95,6 +95,35 @@ def resale_positions(db) -> tuple[dict, int]:
     return positions, ledger['ah_realized']
 
 
+def resale_calibration(db) -> list[dict]:
+    """Our own resale posts, per item: units listed, sold and returned since the item was first posted.
+    Snapshots can't tell a sale from a cancel-and-repost, so these are the only proof of demand."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='automatic_events'").fetchone():
+        return []
+    names = dict(db.execute('SELECT item_id, name FROM items'))
+    items: dict[str, dict] = {}
+    for item, kind, qty, total, ts in db.execute(
+            "SELECT item_id, kind, qty, total, time FROM automatic_events WHERE status='confirmed' "
+            "AND kind IN ('AH_POST','AH_SELL','AH_RETURN','AH_DEPOSIT_LOST') ORDER BY time, CAST(uid AS INTEGER)"):
+        if kind == 'AH_POST':
+            e = items.setdefault(item, dict(item_id=int(item), name=names.get(int(item), f'#{item}'), first=ts, posted=0,
+                                            listed_value=0, sold=0, proceeds=0, returned=0, deposits_lost=0))
+            e['posted'] += qty
+            e['listed_value'] += total
+        elif item in items:
+            e = items[item]
+            key = {'AH_SELL': 'sold', 'AH_RETURN': 'returned'}.get(kind)
+            if key:
+                e[key] += qty
+            if kind == 'AH_SELL':
+                e['proceeds'] += total
+            elif kind == 'AH_DEPOSIT_LOST':
+                e['deposits_lost'] += total
+    for e in items.values():
+        e['pending'] = max(0, e['posted'] - e['sold'] - e['returned'])
+    return sorted(items.values(), key=lambda e: e['first'])
+
+
 def position_exits(holdings, views, metrics, now):
     """Price paid stock against today's demand, including exits that free cash at a loss."""
     by_item = {v.item_id: v for v in views}
@@ -267,6 +296,20 @@ def render_report(plan: dict, rev: int, link: dict | None = None) -> str:
         for p in plan['positions']:
             net = f'{p["net"]:+d}c' if p['net'] is not None else '—'
             lines.append(f'| {p["action"]} | {p["name"]} | {p["units"]} | {p["cost"]}c | {p["post_units"]} | {p["target"]}c | {net} |')
+    lines += ['', '## Resale calibration']
+    cal = plan.get('calibration') or []
+    if cal:
+        sold, returned = sum(e['sold'] for e in cal), sum(e['returned'] for e in cal)
+        fill = f'{100 * sold / (sold + returned):.0f}% of decided units sold' if sold + returned else 'no outcome yet'
+        lines += [f'{sum(e["posted"] for e in cal)} units posted across {len(cal)} items: {sold} sold, {returned} came back, '
+                  f'{sum(e["pending"] for e in cal)} still listed or uncollected. {fill}. '
+                  f'Proceeds {format_copper(sum(e["proceeds"] for e in cal))}, deposits lost '
+                  f'{format_copper(sum(e["deposits_lost"] for e in cal))}.',
+                  '', '| Item | Posted | Sold | Returned | Pending | Listed value | Proceeds |', '| --- | ---: | ---: | ---: | ---: | ---: | ---: |']
+        lines += [f'| {e["name"]} | {e["posted"]} | {e["sold"]} | {e["returned"]} | {e["pending"]} | {e["listed_value"]}c | {e["proceeds"]}c |'
+                  for e in cal]
+    else:
+        lines.append('No resale posts yet. With bets on, bought resale lots are offered on the Post button at the AH.')
     lines += ['', '## Orders', '| Action | Item | Ask | Pay up to | List at | Max units | Now | Est. net | Est. copper/day | Grade |',
               '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |']
     for c in plan['calls']:
@@ -285,7 +328,7 @@ def plan_to_json(plan: dict, rev: int) -> str:
                                         'now_cost', 'margin', 'ev_day', 'fill_hours', 'fill_chance', 'sold_per_hour', 'units', 'grade', 'why')}
             for c in plan['calls']]
     keys = ('now', 'expires', 'cash', 'reserve', 'summary', 'scoring', 'positions', 'ah_realized',
-            'resale_budget', 'resale_exposure', 'resale_committed')
+            'resale_budget', 'resale_exposure', 'resale_committed', 'calibration')
     return json.dumps({'rev': rev, **{k: plan[k] for k in keys}, 'calls': rows}, indent=1)
 
 
@@ -308,6 +351,7 @@ def run_analysis(db, data_dir: Path, cash: int, reserve: int, spec: float = 0.25
     plan['expires'] = max((v.times[-1] for v in views if v.times), default=0) + quant.MAX_BOOK_AGE
     plan['positions'] = position_exits(holdings, views, plan['metrics'], now)
     plan['ah_realized'] = ah_realized
+    plan['calibration'] = resale_calibration(db)
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='preferences'").fetchone():
         setup = db.execute("SELECT value FROM preferences WHERE key='trading_setup'").fetchone()
         plan['trading_setup'] = int(setup[0]) if setup and setup[0].isdigit() else 0

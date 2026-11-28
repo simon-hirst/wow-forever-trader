@@ -25,6 +25,24 @@ class InvoiceAccounting(unittest.TestCase):
             self.assertEqual((ledger['ah_realized'], ledger['holdings_qty'], ledger['sales_net']), (22, 0, 82))
 
 
+class ResaleCalibration(unittest.TestCase):
+    def test_posts_are_matched_to_later_sales_and_returns(self):
+        from trader import marketdata as md, strategy
+        with tempfile.TemporaryDirectory() as tmp, MarketStore(Path(tmp)) as store:
+            strategy.ensure_schema(store.db)
+            md.ingest_items(store.db, {123: dict(name='Cloth', quality=1, level=5, **{'class': 'Trade Goods'},
+                                                 subclass='Cloth', stack=20, vendor=10)})
+            ts = 1795870000
+            rows = [parse_live_receipt(f'FTREC1|{i}|{ts+i}|Trader-Realm|{kind}|123|{qty}|{total}|confirmed')
+                    for i, (kind, qty, total) in enumerate([('AH_SELL', 2, 190), ('AH_POST', 5, 500), ('AH_SELL', 2, 190),
+                                                            ('AH_RETURN', 1, 100), ('AH_DEPOSIT_LOST', 1, 2)], 1)]
+            store.ingest_activity({'activity': rows})
+            [row] = strategy.resale_calibration(store.db)
+            self.assertEqual((row['posted'], row['sold'], row['returned'], row['pending'], row['proceeds'], row['deposits_lost']),
+                             (5, 2, 1, 2, 190, 2))
+            self.assertEqual(store.ledger()['holdings_qty'], 0)
+
+
 @unittest.skipUnless(HAVE_LUA, 'needs lupa')
 class TradingLoop(unittest.TestCase):
     def setUp(self):
@@ -103,6 +121,7 @@ class TradingLoop(unittest.TestCase):
                      "{kind='personal',money=96}}")
         activity=self.sim.g['ForeverTraderBridgeDB'].activity
         self.assertEqual([(r.qty,r.total) for r in activity.values() if r.kind=='AH_SELL'],[(1,95),(1,95)])
+        self.assertEqual([(r.qty,r.total) for r in activity.values() if r.kind=='AH_POST'],[(3,300)])
         self.assertEqual(len(self.sim.g['inbox']),2)
 
     def test_post_warning_requires_another_click_and_rechecks_the_slot(self):
@@ -143,6 +162,7 @@ class TradingLoop(unittest.TestCase):
         self.assertEqual((stock.lots[1].n, stock.lots[1].listed), (3,0))
         activity=self.sim.g['ForeverTraderBridgeDB'].activity
         self.assertEqual([r.total for r in activity.values() if r.kind=='AH_DEPOSIT_LOST'], [1])
+        self.assertEqual([(r.qty,r.total) for r in activity.values() if r.kind=='AH_RETURN'], [(3,300)])
 
     def test_merchant_sells_only_a_covered_stack(self):
         self.purchase('vendor', 18)

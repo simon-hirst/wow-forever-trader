@@ -185,7 +185,7 @@ local function delivered(m)
         for _,lot in ipairs(s.lots) do
             if lot.id==m.id and lot.listed>0 then listings=listings+1 end
         end
-        local left=m.n
+        local left,returned,value=m.n,0,0
         for _,lot in ipairs(s.lots) do
             if lot.id==m.id and lot.listed>0 then
                 local qty=math.min(left,lot.listed)
@@ -200,10 +200,17 @@ local function delivered(m)
                     lot.deposit=nil
                 end
                 lot.listed=lot.listed-qty
-                if m.kind=='return' then lot.n=lot.n+qty end
+                if m.kind=='return' then
+                    lot.n=lot.n+qty
+                    returned,value=returned+qty,value+qty*(lot.price or 1)
+                end
                 left=left-qty
                 if left==0 then break end
             end
+        end
+        -- Our own posts coming back unsold are half of the resale calibration.
+        if returned>0 then
+            NS.RecordTradeReceipt('AH_RETURN',m.id,returned,value,'confirmed','Managed listing came back unsold')
         end
     end
 end
@@ -400,8 +407,9 @@ local function postTick()
         else
             lot.deposit=nil
         end
-        lot.listed=lot.listed+post.n
+        lot.listed,lot.price=lot.listed+post.n,post.p
         NS.Log('post: listed '..label(lot.id,post.n)..' @ '..NS.Snipe.Coin(post.p)..' for '..durationLabel())
+        NS.RecordTradeReceipt('AH_POST',lot.id,post.n,post.n*post.p,'confirmed','Listed for '..durationLabel())
         local s=stock()
         s.posted[lot.id]=(s.posted[lot.id] or 0)+post.n
         post=nil

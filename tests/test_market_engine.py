@@ -407,6 +407,16 @@ class FullPass(unittest.TestCase):
         plan = json.loads((self.dir / 'analysis' / 'plan.json').read_text(encoding='utf-8'))
         self.assertEqual(plan['calls'][0]['item_id'], LINEN)
 
+    def test_report_tracks_our_resale_posts(self):
+        self.assertIn('No resale posts yet', self.run_it()['report'])
+        self.db.execute('CREATE TABLE automatic_events (uid TEXT PRIMARY KEY, character TEXT, time INTEGER, kind TEXT, '
+                        'item_id TEXT, qty INTEGER, total INTEGER, status TEXT, note TEXT)')
+        self.db.executemany("INSERT INTO automatic_events VALUES(?,'A-R',?,?,?,?,?,'confirmed','')",
+                            [('1', T0, 'AH_POST', str(LINEN), 4, 100), ('2', T0 + 60, 'AH_SELL', str(LINEN), 3, 71)])
+        report = self.run_it()['report']
+        self.assertIn('4 units posted across 1 items: 3 sold, 0 came back, 1 still listed', report)
+        self.assertIn('| Linen Cloth | 4 | 3 | 0 | 1 | 100c | 71c |', report)
+
     def test_an_unchanged_plan_keeps_its_revision(self):
         self.assertEqual(self.run_it()['rev'], 1)
         self.assertEqual(self.run_it()['rev'], 1)
