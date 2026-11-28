@@ -8,6 +8,7 @@ local pauseMail, pausePost, pauseMerchant = false, false, false
 local nextTick = 0
 local lastReady
 local mailShownAt, merchantShownAt, mailFullLogged = 0, 0, false
+local merchantMissing = {}
 -- Forever lists for 2, 8 or 24 hours (AUCTION_DURATION_ONE..THREE), not retail's 12/24/48.
 -- 8 hours outlasts a round of undercuts without paying the 24-hour deposit.
 local POST_DURATION = 2
@@ -15,6 +16,18 @@ local DURATION_LABELS = {'AUCTION_DURATION_ONE', 'AUCTION_DURATION_TWO', 'AUCTIO
 
 local function durationLabel()
     return _G[DURATION_LABELS[POST_DURATION]] or '8 Hours'
+end
+
+-- Inbox and bag links for one item can differ in fields that don't change it (link level,
+-- context, name text), seen live 28 Nov 2026. Compare item id, enchant and random suffix.
+local function sameItem(a, b)
+    if not a or not b then return a==b end
+    local function key(link)
+        local f={}
+        for v in ((link:match('item:([%-%d:]+)') or link)..':'):gmatch('([^:]*):') do f[#f+1]=v end
+        return (f[1] or '')..':'..(f[2] or '')..':'..(f[7] or '')
+    end
+    return key(a)==key(b)
 end
 
 local function label(id, n)
@@ -242,7 +255,7 @@ local function findSlot(lot,cap)
     for bag=0,4 do
         for slot=1,Bags.GetContainerNumSlots(bag) do
             local info=Bags.GetContainerItemInfo(bag,slot)
-            if info and info.itemID==lot.id and not info.isLocked and (not lot.link or lot.link==info.hyperlink)
+            if info and info.itemID==lot.id and not info.isLocked and (not lot.link or sameItem(lot.link,info.hyperlink))
                 and (not cap or info.stackCount<=cap) then return bag,slot,info end
         end
     end
@@ -280,7 +293,7 @@ end
 local function vendorUnits(lot,unit,take)
     local n=0
     for _,o in ipairs(stock().lots) do
-        if o.id==lot.id and o.route=='vendor' and o.link==lot.link and o.n>0 and unit*o.units>o.cost then
+        if o.id==lot.id and o.route=='vendor' and sameItem(o.link,lot.link) and o.n>0 and unit*o.units>o.cost then
             if take then
                 local k=math.min(take,o.n)
                 o.n,take=o.n-k,take-k
@@ -306,11 +319,15 @@ local function merchantTick()
         return
     end
     for _,lot in ipairs(stock().lots) do
-        local unit=lot.n>0 and lot.route=='vendor' and select(11,NS.GetItemInfo(lot.link or lot.id))
+        local unit=lot.n>0 and lot.route=='vendor' and select(11,NS.GetItemInfo(lot.id))
         if unit and unit*lot.units>lot.cost then
             -- A stack made only of our purchases is sold whole; a shared one is split first.
             local bag,slot,info=findSlot(lot,vendorUnits(lot,unit))
             if not bag and splitForMerchant(lot) then return end
+            if not bag and not merchantMissing[lot] then
+                merchantMissing[lot]=true
+                NS.Log('vendor: '..label(lot.id,lot.n)..' not found whole in bags (moved, merged with your own, or no free slot to split); left alone')
+            end
             if bag then
                 local payout=(select(11,NS.GetItemInfo(info.hyperlink or lot.id)) or unit)*info.stackCount
                 merchantWait={lot=lot,n=info.stackCount,before=bagCount(lot.id),money=GetMoney(),payout=payout,at=GetTime()}
@@ -474,7 +491,7 @@ f:SetScript('OnEvent',function(_,event,...)
         pendingMail,pauseMail=nil,true
     elseif event=='MERCHANT_SHOW' then
         closeMail(true)
-        merchantOpen,pauseMerchant,merchantShownAt=true,false,GetTime()
+        merchantOpen,pauseMerchant,merchantShownAt,merchantMissing=true,false,GetTime(),{}
     elseif event=='MERCHANT_CLOSED' then closeMerchant()
     elseif event=='PLAYER_INTERACTION_MANAGER_FRAME_HIDE' then
         local kind=...

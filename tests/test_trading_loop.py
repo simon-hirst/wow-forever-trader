@@ -199,6 +199,32 @@ class TradingLoop(unittest.TestCase):
         self.assertIn('vendor: sold Cloth x6 for 60c', self.log())
         self.assertEqual(list(self.ns.TradingStatus().values()), ['no managed stock on this character'])
 
+    def test_gear_sells_when_its_bag_link_differs_from_the_mail_link(self):
+        # Live: mail and bag links for the same leggings were not equal strings.
+        self.sim.lua.execute("""
+            function GetInboxItemLink() return '|cff1eff00|Hitem:123::::::::1:::::|h[Cloth]|h|r' end
+            local info=C_Container.GetContainerItemInfo
+            C_Container.GetContainerItemInfo=function(...)
+                local i=info(...)
+                if i then i.hyperlink='|cff1eff00|Hitem:123::::::::1::::::::|h[]|h|r' end
+                return i
+            end
+        """)
+        deal=self.sim.lua.table(item_id=123, deal_reason='vendor', commodity=False)
+        self.ns.RememberOffer(deal, 3, 18)
+        self.ns.RecordTradeReceipt('AH_BUY',123,3,18,'confirmed','test purchase')
+        self.collect("{{kind='buyer',item=true,n=3,gross=18}}")
+        self.sim.g['__fire']('MERCHANT_SHOW')
+        self.sim.run(2)
+        self.assertEqual((self.sim.g['vendorCalls'], self.sim.g['bagqty']), (1, 0))
+
+    def test_a_lot_the_merchant_cannot_find_is_logged_once(self):
+        self.purchase('vendor', 18)
+        self.sim.lua.execute("bagqty=5")
+        self.sim.g['__fire']('MERCHANT_SHOW')
+        self.sim.run(3)
+        self.assertEqual(self.log().count('vendor: Cloth x3 not found whole in bags'), 1)
+
     def test_stock_status_lists_managed_lots_and_log_explains_steps(self):
         self.assertEqual(list(self.ns.TradingStatus().values()), ['no managed stock on this character'])
         self.purchase('vendor', 18)
