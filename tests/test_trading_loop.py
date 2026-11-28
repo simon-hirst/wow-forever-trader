@@ -363,6 +363,45 @@ class TradingLoop(unittest.TestCase):
         activity = self.sim.g['ForeverTraderBridgeDB'].activity
         self.assertEqual([(r.item_id, r.qty) for r in activity.values() if r.kind == 'MAIL_IN'], [(456, 13)])
 
+    def test_purchases_from_while_stock_was_not_saved_are_restored(self):
+        self.sim.set_items({777: dict(name='Pouch', vendor=300, stack=1, quality=1)})
+        self.sim.lua.execute("""
+            ForeverTraderBridgeDB.activity={
+                {uid='1',character='Unknown',kind='AH_BUY',status='confirmed',item_id=123,qty=3,total=18,ts=GetServerTime()},
+                {uid='2',character='Unknown',kind='AH_BUY',status='confirmed',item_id=777,qty=1,total=250,ts=GetServerTime()},
+                {uid='3',character='Unknown',kind='AH_BUY',status='confirmed',item_id=123,qty=2,total=40,ts=GetServerTime()}}
+            bagqty=3
+        """)
+        self.forever_character('009FEDFF')
+        self.sim.g['__fire']('AUCTION_HOUSE_SHOW')
+        self.sim.g['__fire']('AUCTION_HOUSE_SHOW')
+        s = self.sim.g['ForeverTraderBridgeDB'].trading['Wut-6938-009FEDFF']
+        self.assertEqual([(l.id, l.n, l.route) for l in s.lots.values()], [(123, 3, 'vendor')])
+        self.assertEqual([(o.id, o.n, o.route, o.commodity) for o in s.waiting.values()],
+                         [(777, 1, 'vendor', False), (123, 2, 'resale', True)])
+        self.collect("{{kind='buyer',item=true,n=2,gross=40}}")
+        self.assertEqual([(l.id, l.n, l.route) for l in s.lots.values()], [(123, 3, 'vendor'), (123, 2, 'resale')])
+
+    def test_a_post_counts_as_listed_without_the_created_event(self):
+        self.purchase('plan', 150)
+        self.sim.lua.execute("""
+            local post=C_AuctionHouse.PostCommodity
+            C_AuctionHouse.PostCommodity=function(...)
+                local fire=__fire
+                __fire=function(e, ...) if e~='AUCTION_HOUSE_AUCTION_CREATED' then return fire(e, ...) end end
+                local r=post(...)
+                __fire=fire
+                return r
+            end
+            ForeverTrader_ReceivePlan({rev=2,ts=GetServerTime(),expires=GetServerTime()+900,items={},exits={[123]={p=100,q=3}}})
+            __fire('AUCTION_HOUSE_SHOW')
+        """)
+        self.sim.run(1)
+        self.sim.lua.execute("__press(function() ForeverTraderPostButton:Click() end)")
+        self.sim.run(2)
+        self.assertIn('post: listed Cloth x3', self.log())
+        self.assertNotIn('post paused', self.log())
+
     def test_stock_status_lists_managed_lots_and_log_explains_steps(self):
         self.assertEqual(list(self.ns.TradingStatus().values()), ['no managed stock on this character'])
         self.purchase('vendor', 18)

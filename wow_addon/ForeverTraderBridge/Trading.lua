@@ -469,7 +469,9 @@ local function postClick()
 end
 
 local function postTick()
-    if post and post.created and post.before-bagCount(post.lot.id)>=post.n then
+    -- Forever skips some standard events (MAIL_CLOSED), so a post is also confirmed by its
+    -- units leaving the bags while exactly the deposit leaves the wallet.
+    if post and (post.created or post.money-GetMoney()==post.deposit) and post.before-bagCount(post.lot.id)>=post.n then
         local lot=post.lot
         if lot.listed==0 and post.money-GetMoney()==post.deposit then
             lot.deposit=post.deposit
@@ -549,12 +551,38 @@ local function claimStock()
     local db,key,legacy=ForeverTraderBridgeDB,NS.CharacterKey(),NS.LegacyCharacterKey()
     if not key then return end
     local s=stock()
+    local function held(id)
+        local n=0
+        for _,lot in ipairs(s.lots) do
+            if lot.id==id then n=n+lot.n end
+        end
+        return n
+    end
+    -- A purchase whose mail was already collected is in the bags: it becomes a lot now.
+    local function place(o)
+        if bagCount(o.id)>=held(o.id)+o.n then
+            s.lots[#s.lots+1]={id=o.id,n=o.n,route=o.route,cost=o.cost,units=o.units,listed=0,name=NS.GetItemInfo(o.id)}
+        else
+            s.waiting[#s.waiting+1]=o
+        end
+    end
     local old=legacy and legacy~=key and db.trading and db.trading[legacy]
     if old then
         for _,lot in ipairs(old.lots or {}) do s.lots[#s.lots+1]=lot end
-        for _,o in ipairs(old.waiting or {}) do s.waiting[#s.waiting+1]=o end
+        for _,o in ipairs(old.waiting or {}) do place(o) end
         db.trading[legacy]=nil
         NS.Log('stock: took over '..#(old.lots or {})..' lot(s) and '..#(old.waiting or {})..' pending purchase(s) saved under '..legacy)
+    end
+    -- Purchases made while stock was not being saved have receipts without a character.
+    for _,r in ipairs(db.activity or {}) do
+        if r.character=='Unknown' and r.kind=='AH_BUY' and r.status=='confirmed' and not r.restored
+            and (r.qty or 0)>0 and (r.total or 0)>0 then
+            r.restored=true
+            local _,_,_,_,_,_,_,stack,_,_,vendor=NS.GetItemInfo(r.item_id)
+            local route=(vendor or 0)*r.qty>r.total and 'vendor' or 'resale'
+            place({id=r.item_id,n=r.qty,cost=r.total,units=r.qty,route=route,commodity=(stack or 1)>1,ts=r.ts,at=0})
+            NS.Log('stock: restored purchase '..label(r.item_id,r.qty)..' ('..route..')')
+        end
     end
     if not Bags or not Bags.GetContainerItemInfo then return end
     local found={}
