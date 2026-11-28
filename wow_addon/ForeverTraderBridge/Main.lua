@@ -14,6 +14,8 @@ local DEFAULTS = {
     speed = 'normal',   -- 2.5s; live Fast scans were slower due to AH throttling
     pages = true,       -- experimental: examine high-value vendor deals between browse pages
     deadcache = true,   -- skip unchanged bargains after confirmed failed purchase attempts
+    minProfit = 10,     -- copper a below-vendor press must make in total
+    minMargin = 3,      -- percent of the price each below-vendor unit must make
 }
 -- The Windows Confirm button relays exactly one press of this key per click. Measured live
 -- (2026-11-05): the game ignores F13-F24 entirely, but takes a posted numpad divide, which
@@ -36,6 +38,18 @@ function NS.Settings()
     end
     settingsTable = db.settings
     return settingsTable
+end
+
+-- A below-vendor unit is worth a press only when the NPC pays at least minMargin
+-- percent more than the price, and never less than 1c more.
+function NS.VendorUnitOK(price, vendor)
+    if not price or not vendor or price <= 0 then return false end
+    local margin = tonumber(NS.Settings().minMargin) or 0
+    return vendor - price >= math.max(1, math.ceil(price * margin / 100))
+end
+
+function NS.MinFlipProfit()
+    return math.max(1, math.floor(tonumber(NS.Settings().minProfit) or 1))
 end
 
 function NS.Now()
@@ -355,6 +369,17 @@ SlashCmdList.FOREVERTRADER = function(input)
             NS.Aux.walletFloorStopped = false
             if NS.AuctionHouseOpen then NS.Aux.StartSession() end
         end
+    elseif command == 'minprofit' then
+        local copper, percent = string.match(rest, '^(%d+)%s*(%d*)$')
+        if copper then
+            settings.minProfit = math.max(1, tonumber(copper))
+            if percent ~= '' then settings.minMargin = math.min(100, tonumber(percent)) end
+        elseif rest ~= '' then
+            say('usage: /ft minprofit <copper per press> [percent per unit] (default 10 3)')
+            return
+        end
+        say('below-vendor flips need ' .. NS.Snipe.Coin(NS.MinFlipProfit()) .. ' per press and ' ..
+            tostring(settings.minMargin) .. '% per unit')
     elseif command == 'reserve' then
         local copper = tonumber(rest)
         if copper and copper >= 0 then
@@ -380,9 +405,14 @@ SlashCmdList.FOREVERTRADER = function(input)
         else
             say('usage: /ft testplan <itemID> <limit copper> <units>')
         end
+    elseif command == 'stock' then
+        for _, line in ipairs(NS.TradingStatus and NS.TradingStatus() or {'trading module not loaded: restart WoW'}) do
+            say(line)
+            NS.Log('stock ' .. line)
+        end
     elseif command == 'log' then
         for _, line in ipairs((ForeverTraderBridgeDB and ForeverTraderBridgeDB.log) or {}) do print(line) end
     else
-        say('/ft diag | scanstats | pagestats | faultstats | walletstream on|off | autorecover on|off | pages on|off | deadcache on|off | speed fast|normal|safe | auto [on|off] | link [on|off] | autoconfirm [on|off] | bets [on|off] | reserve <copper> | stopat <silver>|off | linktest | relaytest | testplan <id> <limit> <units> | log')
+        say('/ft diag | stock | minprofit | scanstats | pagestats | faultstats | walletstream on|off | autorecover on|off | pages on|off | deadcache on|off | speed fast|normal|safe | auto [on|off] | link [on|off] | autoconfirm [on|off] | bets [on|off] | reserve <copper> | stopat <silver>|off | linktest | relaytest | testplan <id> <limit> <units> | log')
     end
 end

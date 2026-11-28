@@ -508,6 +508,17 @@ class Sizing(unittest.TestCase):
         plan = self.sim.lua.table(l=9, q=47, t=12, f=19)
         self.assertEqual(reason(bet, plan), 'resale bet: list at 12c (63% of fair)')
 
+    def test_below_vendor_flips_must_clear_the_minimum_profit(self):
+        # 1c on a 99c unit fails 3% per unit, so the expensive tier is left and 1 x 1c fails 10c per press.
+        self.assertEqual(self.size(self.deal(vendor=100, tiers=self.tiers((99, 50))), 100000, 500, 0.25, None), (0, 0, 0))
+        self.assertEqual(self.size(self.deal(vendor=100, tiers=self.tiers((90, 2), (99, 50))), 100000, 500, 0.25, None),
+                         (2, 180, 20))
+        self.assertEqual(self.size(self.deal(vendor=13, tiers=self.tiers((10, 3))), 100000, 500, 0.25, None), (0, 0, 0))
+        big = self.sim.lua.table(deal_reason='vendor', deal_vendor=15000, buyout_price=14997, count=1, deal_profit=3)
+        self.assertEqual(self.size(big, 100000, 500, 0.25, None), (0, 0, 0))
+        ok = self.sim.lua.table(deal_reason='vendor', deal_vendor=15000, buyout_price=14000, count=1, deal_profit=1000)
+        self.assertEqual(self.size(ok, 100000, 500, 0.25, None), (1, 14000, 1000))
+
     def test_gear_must_fit_the_budget_whole(self):
         gear = self.sim.lua.table(deal_reason='vendor', deal_vendor=900, buyout_price=700, count=1, deal_profit=200)
         self.assertEqual(self.size(gear, 1200, 500, 0.25, None), (1, 700, 200))
@@ -1072,7 +1083,8 @@ class ConfirmWithRealAux(unittest.TestCase):
     def test_each_purchase_gets_one_confirmed_receipt(self):
         # Live, every buy fired more than one purchase event and all 60 receipts went to REVIEW.
         self.sim.g['__ah'].noisyPurchaseEvents = True
-        self.sim.set_commodity(LINEN, [(10, 3)])
+        # 4 x 3c clears the 10c-per-press minimum for a below-vendor flip.
+        self.sim.set_commodity(LINEN, [(10, 4)])
         self.sim.set_commodity(BOLT, [(30, 2)])
         self.start()
         for expected in range(1, 3):
@@ -1081,11 +1093,11 @@ class ConfirmWithRealAux(unittest.TestCase):
             self.assertTrue(self.sim.run_until(lambda: len(self.sim.bought()) == expected, timeout=5))
         self.sim.run(3)  # receipts settle a moment after the last wallet change
         self.assertEqual(sorted(self.receipts()), sorted([
-            ('AH_BUY', LINEN, 3, 30, 'confirmed'), ('AH_BUY', BOLT, 2, 60, 'confirmed')]))
+            ('AH_BUY', LINEN, 4, 40, 'confirmed'), ('AH_BUY', BOLT, 2, 60, 'confirmed')]))
 
     def test_a_purchase_amid_a_deposit_is_still_confirmed(self):
         self.sim.g['__ah'].noisyPurchaseEvents = True
-        self.sim.set_commodity(LINEN, [(10, 3)])
+        self.sim.set_commodity(LINEN, [(10, 4)])
         self.start()
         self.wait_ready()
         self.sim.g['__money'] = self.sim.g['__money'] - 40  # a deposit taken at the same moment
@@ -1093,7 +1105,7 @@ class ConfirmWithRealAux(unittest.TestCase):
         self.sim.press()
         self.assertTrue(self.sim.run_until(lambda: self.sim.bought(), timeout=5))
         self.sim.run(3)
-        self.assertEqual(self.receipts(), [('AH_BUY', LINEN, 3, 30, 'confirmed')])
+        self.assertEqual(self.receipts(), [('AH_BUY', LINEN, 4, 40, 'confirmed')])
 
     def test_frantic_presses_do_not_double_buy(self):
         self.sim.set_commodity(LINEN, [(10, 40)])

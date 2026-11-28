@@ -41,6 +41,17 @@ DEPOSIT_RATE_12H = 0.15     # of vendor price, lost only if the listing expires 
 FALLING_SUPPLY_RATIO = 2.0
 MAX_PRICE_DROP = 0.12
 MAX_PLAN_ROWS = 150
+VENDOR_MIN_PROFIT = 10      # copper a below-vendor press must make; matches the addon's minProfit
+VENDOR_MIN_MARGIN = 0.03    # each unit must make this share of its price; matches minMargin
+
+
+def vendor_limit(vendor: int) -> int:
+    """Highest unit price at which an NPC sale still clears the per-unit margin (and 1c)."""
+    ok = lambda p: vendor - p >= max(1, math.ceil(p * VENDOR_MIN_MARGIN))
+    price = min(vendor - 1, int(vendor / (1 + VENDOR_MIN_MARGIN)) + 2)
+    while price > 0 and not ok(price):
+        price -= 1
+    return price
 
 
 @dataclass
@@ -254,10 +265,15 @@ def evaluate_item(view: ItemView, now: int, free_cash: int, calls_scored: int = 
                     ev_day, fill_hours, fill_chance, m.sold_per_hour, m.units, grade, why)
 
     if view.vendor > 0 and m.ask < view.vendor:
-        units, cost = units_at_or_under(view.levels, view.vendor - 1)
-        net = sum((view.vendor - p) * q for p, q in view.levels if p < view.vendor)
-        return call('VENDOR', limit=view.vendor - 1, target=view.vendor, max_units=units, now_units=units, now_cost=cost,
-                    margin=net / cost if cost else 0.0, ev_day=9e9, why=f'NPC pays {view.vendor}c: {units} units, {net}c profit')
+        limit = vendor_limit(view.vendor)
+        units, cost = units_at_or_under(view.levels, limit)
+        net = sum((view.vendor - p) * q for p, q in view.levels if p <= limit)
+        if units and net >= VENDOR_MIN_PROFIT:
+            return call('VENDOR', limit=limit, target=view.vendor, max_units=units, now_units=units, now_cost=cost,
+                        margin=net / cost if cost else 0.0, ev_day=9e9,
+                        why=f'NPC pays {view.vendor}c: {units} units, {net}c profit')
+        return call('WATCH', why=f'Below vendor ({view.vendor}c) but under the {VENDOR_MIN_PROFIT}c / '
+                                 f'{VENDOR_MIN_MARGIN:.0%} minimum per press')
 
     if view.stack <= 1:
         return None

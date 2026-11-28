@@ -153,6 +153,18 @@ class TradingLoop(unittest.TestCase):
         self.sim.run(2)
         self.assertEqual((self.sim.g['vendorCalls'], self.sim.g['bagqty']), (1,0))
 
+    def test_stock_status_lists_managed_lots_and_log_explains_steps(self):
+        self.assertEqual(list(self.ns.TradingStatus().values()), ['no managed stock on this character'])
+        self.purchase('vendor', 18)
+        lines=list(self.ns.TradingStatus().values())
+        self.assertEqual(len(lines),1)
+        self.assertIn('vendor: ',lines[0])
+        self.assertIn('x3 in bags, 0 listed',lines[0])
+        log='\n'.join(self.sim.g['ForeverTraderBridgeDB'].log.values())
+        self.assertIn('stock: tracking',log)
+        self.assertIn('mail: taking buy',log)
+        self.assertIn('in bags, next step merchant',log)
+
 
 if __name__ == '__main__':
     unittest.main()

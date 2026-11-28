@@ -229,7 +229,12 @@ function Snipe.Size(deal, money, reserve, specFraction, planEntry, held)
         local cost = deal.buyout_price or 0
         local count = deal.count or 1
         if cost <= 0 or cost > budget or cost > count * limit then return 0, 0, 0 end
-        return count, cost, (deal.deal_profit or 0) * count
+        local profit = (deal.deal_profit or 0) * count
+        if isVendor and (profit < NS.MinFlipProfit()
+            or not NS.VendorUnitOK(math.ceil(cost / count), math.ceil(cost / count) + (deal.deal_profit or 0))) then
+            return 0, 0, 0
+        end
+        return count, cost, profit
     end
 
     local cap = math.huge
@@ -241,7 +246,7 @@ function Snipe.Size(deal, money, reserve, specFraction, planEntry, held)
     for _, tier in ipairs(deal.deal_tiers or {deal}) do
         local price = ceil(tier.commodity_unit_price or tier.unit_buyout_price or 0)
         local available = tier.count or 0
-        if price > limit then break end
+        if price > limit or (isVendor and not NS.VendorUnitOK(price, vendor)) then break end
         if price > 0 and available > 0 and n < cap then
             local take = min(available, cap - n, floor(budget / (price + deposit)))
             if take <= 0 then break end
@@ -251,6 +256,7 @@ function Snipe.Size(deal, money, reserve, specFraction, planEntry, held)
             profit = profit + take * (expected - price)
         end
     end
+    if isVendor and profit < NS.MinFlipProfit() then return 0, 0, 0 end
     return n, cost, profit
 end
 

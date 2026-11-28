@@ -383,7 +383,7 @@ local function earlyPotential(row, now)
     if not name or not quality or quality <= 0 or not vendor or vendor <= price then return end
     local profit = vendor - price
     local minProfit = math.max(EARLY_MIN_PROFIT, tonumber(Aux.module.account_data.sniper_profit) or 0)
-    if profit < minProfit then return end
+    if profit < minProfit or not NS.VendorUnitOK(price, vendor) or profit * qty < NS.MinFlipProfit() then return end
     if Aux.module.account_data.sniper_ignored
         and Aux.module.account_data.sniper_ignored[keyStr] then return end
     -- Page minima can be bids; a live item search decides if buyout exists.
@@ -592,7 +592,8 @@ function Aux.RankVendorCandidates(results, known, keyString, budget)
         if id and price > 0 and quantity > 0 and price <= budget
             and (not known or known[keyString(key)] ~= price) then
             local ok, _, _, quality, _, _, _, _, _, _, _, vendor = pcall(getInfo, id)
-            if ok and quality and quality > 0 and type(vendor) == 'number' and vendor > price then
+            if ok and quality and quality > 0 and type(vendor) == 'number' and vendor > price
+                and NS.VendorUnitOK(price, vendor) and (vendor - price) * quantity >= NS.MinFlipProfit() then
                 score = (vendor - price) * math.min(quantity, 8)
             end
         end
@@ -803,7 +804,11 @@ local function installHooks(env)
         local free = GetMoney() - NS.EffectiveReserve()
         if price > free then return nil end
         local reason, profit, pct = judge(price, usual, vendor, days, percent, minProfit, market)
-        if reason == 'vendor' then return reason, profit, pct end
+        if reason == 'vendor' then
+            -- Not worth a press: skip it before a live item search spends a request.
+            if not NS.VendorUnitOK(price, vendor) then return nil end
+            return reason, profit, pct
+        end
         if not NS.Settings().bets or vendor == nil or price < vendor then return nil end
         local entry = judging
         if entry and price <= entry.l

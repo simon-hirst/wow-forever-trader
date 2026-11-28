@@ -6,6 +6,11 @@ local offers, mailOpen, merchantOpen = {}, false, false
 local pendingMail, post, button, merchantWait
 local pauseMail, pausePost, pauseMerchant = false, false, false
 local nextTick = 0
+local lastReady
+
+local function label(id, n)
+    return string.format('%s x%d', NS.GetItemInfo(id) or ('#'..tostring(id)), n or 0)
+end
 
 local function stock()
     local db = ForeverTraderBridgeDB
@@ -34,6 +39,7 @@ function NS.ManagedReceipt(row)
             local waiting = stock().waiting
             o.ts,o.units = NS.Now(),o.n
             waiting[#waiting+1] = table.remove(offers,i)
+            NS.Log('stock: tracking '..label(o.id,o.n)..' ('..o.route..') until mail pickup')
             return
         end
     end
@@ -112,16 +118,26 @@ end
 local function delivered(m)
     local s=stock()
     if m.kind=='sale' then
+        NS.Log('mail: sold '..label(m.id,m.n)..', '..NS.Snipe.Coin(m.net)..' net of AH cut')
         NS.RecordTradeReceipt('AH_SELL',m.id,m.n,m.net,'confirmed','Collected auction invoice net of commission and returned deposit')
+    elseif m.kind=='return' then
+        NS.Log('mail: '..label(m.id,m.n)..' came back unsold')
     elseif m.kind=='buy' then
+        local matched
         for i,o in ipairs(s.waiting) do
             if o.id==m.id and o.n>=m.n and (not m.cost or m.cost==0 or o.cost==m.cost or o.cost*m.n==m.cost*o.units) and (o.commodity or m.link) then
                 s.lots[#s.lots+1]={id=m.id,n=m.n,route=o.route,link=not o.commodity and m.link or nil,
                                     cost=o.cost, units=o.units, listed=0, name=NS.GetItemInfo(m.id)}
                 o.n=o.n-m.n
                 if o.n==0 then table.remove(s.waiting,i) end
+                matched=o.route
                 break
             end
+        end
+        if matched then
+            NS.Log('mail: '..label(m.id,m.n)..' in bags, next step '..(matched=='vendor' and 'merchant' or 'AH post'))
+        else
+            NS.Log('mail: '..label(m.id,m.n)..' collected; no tracked purchase matches, left alone')
         end
     end
     if m.kind=='sale' or m.kind=='return' then
@@ -164,7 +180,7 @@ local function mailTick()
             pruneStock()
         elseif GetTime()-m.at>12 then
             pauseMail=true
-            NS.Log('auction mail paused while waiting for confirmed collection')
+            NS.Log('auction mail paused: '..m.kind..' '..label(m.id,m.n)..' not confirmed in bags/wallet after 12s')
         end
         return
     end
@@ -178,6 +194,7 @@ local function mailTick()
             m.before=m.kind=='sale' and GetMoney() or bagCount(m.id)
             m.copies,m.at=copies(m),GetTime()
             pendingMail=m
+            NS.Log('mail: taking '..m.kind..' '..label(m.id,m.n))
             if m.kind=='sale' then take(i) else take(i,1) end
             return
         end
@@ -228,8 +245,12 @@ local function merchantTick()
         local w=merchantWait
         if w.before-bagCount(w.lot.id)==w.n and GetMoney()-w.money==w.payout then
             merchantWait=nil
+            NS.Log('vendor: sold '..label(w.lot.id,w.n)..' for '..NS.Snipe.Coin(w.payout))
             pruneStock()
-        elseif GetTime()-w.at>8 then pauseMerchant=true end
+        elseif GetTime()-w.at>8 then
+            pauseMerchant=true
+            NS.Log('vendor paused: '..label(w.lot.id,w.n)..' sale not confirmed in bags/wallet after 8s')
+        end
         return
     end
     for _,lot in ipairs(stock().lots) do
@@ -285,6 +306,7 @@ local function postClick()
         local deposit=AH.CalculateCommodityDeposit(post.lot.id,1,post.n)
         if not deposit or GetMoney()-deposit<NS.EffectiveReserve() then return end
         post.warning=false
+        NS.Log('post: confirming '..label(post.lot.id,post.n)..' @ '..NS.Snipe.Coin(post.p))
         AH.ConfirmPostCommodity(post.loc,1,post.n,post.p)
     elseif not post then
         if NS.Snipe.state.phase~=NS.Snipe.PHASE.IDLE then return end
@@ -296,6 +318,7 @@ local function postClick()
         -- Reserve before submission. A late response or reload cannot submit the same stock twice.
         c.lot.n=c.lot.n-c.n
         post=c
+        NS.Log('post: submitting '..label(c.lot.id,c.n)..' @ '..NS.Snipe.Coin(c.p)..', deposit '..NS.Snipe.Coin(c.deposit))
         local warning=AH.PostCommodity(c.loc,1,c.n,c.p)
         if post==c and warning then c.warning=true end
     end
@@ -310,16 +333,29 @@ local function postTick()
             lot.deposit=nil
         end
         lot.listed=lot.listed+post.n
+        NS.Log('post: listed '..label(lot.id,post.n)..' @ '..NS.Snipe.Coin(post.p)..' for 12h')
         local s=stock()
         s.posted[lot.id]=(s.posted[lot.id] or 0)+post.n
         post=nil
     end
-    if post and GetTime()-post.at>15 then pausePost=true end
+    if post and GetTime()-post.at>15 and not pausePost then
+        pausePost=true
+        NS.Log('post paused: '..label(post.lot.id,post.n)..' not confirmed listed after 15s')
+    end
     local c
     if not pausePost and NS.Settings().auto then
         if post then c=post.warning and post or nil else c=candidate() end
     end
-    if not c then if button then button:Hide() end return end
+    if not c then
+        lastReady=nil
+        if button then button:Hide() end
+        return
+    end
+    local ready=table.concat({tostring(c.lot.id),tostring(c.n),tostring(c.p),tostring(post and true)},'|')
+    if ready~=lastReady then
+        lastReady=ready
+        NS.Log((post and 'post: server warning, press again to confirm ' or 'post ready: ')..label(c.lot.id,c.n)..' @ '..NS.Snipe.Coin(c.p))
+    end
     if not button then
         button=CreateFrame('Button','ForeverTraderPostButton',UIParent,'UIPanelButtonTemplate')
         button:SetSize(340,34)
@@ -331,6 +367,24 @@ local function postTick()
     button:SetText(string.format('%s %d x %s @ %s',post and 'Confirm post' or 'Post',c.n,
         NS.GetItemInfo(c.lot.id) or ('#'..c.lot.id),NS.Snipe.Coin(c.p)))
     button:Show()
+end
+
+-- One line per managed lot for /ft stock.
+function NS.TradingStatus()
+    local s=stock()
+    local lines={}
+    for _,o in ipairs(s.waiting) do
+        lines[#lines+1]='awaiting mail: '..label(o.id,o.n)..' ('..o.route..', cost '..NS.Snipe.Coin(o.cost)..')'
+    end
+    for _,lot in ipairs(s.lots) do
+        lines[#lines+1]=string.format('%s: %s in bags, %d listed (cost %s for %d)',lot.route,label(lot.id,lot.n),
+            lot.listed or 0,NS.Snipe.Coin(lot.cost or 0),lot.units or 0)
+    end
+    if #lines==0 then lines[1]='no managed stock on this character' end
+    if pauseMail then lines[#lines+1]='mail pickup paused until the mailbox is reopened' end
+    if pauseMerchant then lines[#lines+1]='vendor selling paused until the merchant is reopened' end
+    if pausePost then lines[#lines+1]='posting paused until the AH is reopened' end
+    return lines
 end
 
 local f=CreateFrame('Frame')
@@ -365,6 +419,7 @@ f:SetScript('OnEvent',function(_,event)
     elseif event=='AUCTION_HOUSE_SHOW_ERROR' and post then
         -- A generic AH error may belong to another request. Keep the reservation.
         pausePost=true
+        NS.Log('post paused after an AH error while posting '..label(post.lot.id,post.n))
     end
 end)
 f:SetScript('OnUpdate',function()

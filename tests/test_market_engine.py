@@ -161,6 +161,16 @@ class Engine(unittest.TestCase):
         c = quant.evaluate_item(v, T0, 5000)
         self.assertEqual((c.action, c.now_units, c.now_cost, c.limit), ('VENDOR', 65, 700, 12))
 
+    def test_below_vendor_flips_under_the_minimum_are_not_orders(self):
+        # The 28 Nov plan offered a 1g 50s pattern for 3c profit.
+        v = quant.ItemView(HATCHET, 'Pattern', 1, 15000, 2, [(14997, 1)], [T0], [14997], [])
+        self.assertEqual(quant.evaluate_item(v, T0, 50000).action, 'WATCH')
+        v = quant.ItemView(HATCHET, 'Pattern', 1, 15000, 2, [(14000, 1), (14997, 1)], [T0], [14000], [])
+        c = quant.evaluate_item(v, T0, 50000)
+        self.assertEqual((c.action, c.now_units, c.now_cost, c.limit), ('VENDOR', 1, 14000, 14563))
+        self.assertEqual(quant.vendor_limit(13), 12)
+        self.assertEqual(quant.vendor_limit(100), 97)
+
     def test_gray_items_are_left_alone(self):
         v = quant.ItemView(LINEN, 'Junk', 20, 13, 0, [(10, 40)], [T0], [10], [])
         self.assertIsNone(quant.evaluate_item(v, T0, 5000))
