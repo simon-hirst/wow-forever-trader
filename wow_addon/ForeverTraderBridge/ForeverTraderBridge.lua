@@ -148,13 +148,24 @@ local auctionCache = {}
 local commodityIntent, lastQuote, lastCommodity
 local characterID = 'Unknown'
 
--- Forever reports a name's second part as the realm ("Wut Bank" is Wut-Bank), and only once
--- login has finished. Until then every "Wut ..." would share one key, so nothing is keyed yet.
+-- Forever names have two parts ("Wut Bank", "Wut The"): UnitName gives only "Wut" and the
+-- realm is blank (seen live 28 Nov 2026), so "Wut-" was shared by both. With no realm, the
+-- player GUID tells characters apart; it is unique and known from login on.
 function NS.CharacterKey()
     local name=UnitName and UnitName('player')
+    if not name or name=='' or name==UNKNOWNOBJECT then return nil end
     local realm=GetRealmName and GetRealmName() or ''
-    if not name or name=='' or name==UNKNOWNOBJECT or realm=='' then return nil end
-    return name..'-'..realm
+    if realm~='' then return name..'-'..realm end
+    local guid=UnitGUID and UnitGUID('player')
+    local id=type(guid)=='string' and guid:match('^Player%-(.+)$')
+    return id and name..'-'..id or nil
+end
+
+-- What the shared key looked like before, so its stock can be handed to the trader once.
+function NS.LegacyCharacterKey()
+    local name=UnitName and UnitName('player')
+    local realm=GetRealmName and GetRealmName() or ''
+    return name and realm=='' and name..'-' or nil
 end
 
 local function bagSnapshot()

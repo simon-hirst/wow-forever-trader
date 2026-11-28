@@ -315,25 +315,53 @@ class TradingLoop(unittest.TestCase):
         self.assertIn('post: Copper Ore x5: no AH exit in plan rev 2', self.log())
         self.assertIn("Peacebloom x15: this plan's quantity is already listed", list(self.ns.PostStatus().values()))
 
-    def test_two_characters_named_wut_keep_separate_wallets_and_stock(self):
-        # Forever: "Wut Bank" and "Wut The" both report UnitName "Wut"; the realm is the second
-        # word, and it is blank while logging in (seen live 28 Nov 2026).
-        db = self.sim.g['ForeverTraderBridgeDB']
-        self.sim.lua.execute("""
-            ForeverTraderBridgeDB.wallets, ForeverTraderBridgeDB.trading = {}, {}
+    def forever_character(self, guid):
+        # Forever: "Wut Bank" and "Wut The" both report UnitName "Wut" and a blank realm, always
+        # (seen live 28 Nov 2026). Only the GUID tells them apart.
+        self.sim.lua.execute(f"""
             function UnitName() return 'Wut' end
             function GetRealmName() return '' end
-            __money=2000
+            function UnitGUID() return 'Player-6938-{guid}' end
             __fire('PLAYER_LOGIN')
             __fire('PLAYER_ENTERING_WORLD')
         """)
-        self.assertEqual(list(db.wallets.keys()), [])
-        self.sim.lua.execute("function GetRealmName() return 'Bank' end; __money=6000; __fire('PLAYER_MONEY')")
+
+    def test_two_characters_named_wut_keep_separate_wallets_and_stock(self):
+        db = self.sim.g['ForeverTraderBridgeDB']
+        self.sim.lua.execute("ForeverTraderBridgeDB.wallets, ForeverTraderBridgeDB.trading = {}, {}; __money=6000")
+        self.forever_character('009FEDFF')
         self.purchase('vendor', 18)
-        self.sim.lua.execute("function GetRealmName() return 'The' end; __fire('PLAYER_ENTERING_WORLD'); __money=2000; __fire('PLAYER_MONEY')")
-        self.assertEqual({k: w.copper for k, w in db.wallets.items()}, {'Wut-Bank': 6000 + 0, 'Wut-The': 2000})
-        self.assertEqual(sorted(db.trading.keys()), ['Wut-Bank'])
+        self.sim.lua.execute("__money=2000")
+        self.forever_character('00AAAAAA')
+        self.sim.g['__fire']('PLAYER_MONEY')
+        self.assertEqual({k: w.copper for k, w in db.wallets.items()}, {'Wut-6938-009FEDFF': 6000, 'Wut-6938-00AAAAAA': 2000})
+        self.assertEqual(sorted(db.trading.keys()), ['Wut-6938-009FEDFF'])
         self.assertEqual(list(self.ns.TradingStatus().values()), ['no managed stock on this character'])
+        receipts = [r.character for r in db.activity.values()]
+        self.assertEqual(set(receipts), {'Wut-6938-009FEDFF'})
+
+    def test_the_trader_takes_over_old_shared_stock_and_untracked_gathered_goods(self):
+        self.sim.set_items({456: dict(name='Peacebloom', vendor=10, stack=20, quality=1, sub='Herb', classID=7, subclassID=9)})
+        self.sim.lua.execute("""
+            ForeverTraderBridgeDB.trading={['Wut-']={waiting={},lots={{id=123,n=3,route='vendor',cost=18,units=3,listed=0}}}}
+            herbs=13
+            C_Container.GetContainerNumSlots=function(bag) return bag==0 and 2 or 0 end
+            C_Container.GetContainerItemInfo=function(bag,slot)
+                if slot==1 and bagqty>0 then return {itemID=123,stackCount=bagqty,hyperlink='item:123'} end
+                if slot==2 and herbs>0 then return {itemID=456,stackCount=herbs,hyperlink='item:456'} end
+            end
+        """)
+        self.forever_character('009FEDFF')
+        self.sim.g['__fire']('AUCTION_HOUSE_SHOW')
+        trading = self.sim.g['ForeverTraderBridgeDB'].trading
+        self.assertEqual(list(trading.keys()), ['Wut-6938-009FEDFF'])
+        lots = trading['Wut-6938-009FEDFF'].lots
+        self.assertEqual([(l.id, l.n, l.route) for l in lots.values()], [(123, 3, 'vendor'), (456, 13, 'resale')])
+        self.sim.g['__fire']('AUCTION_HOUSE_CLOSED')
+        self.sim.g['__fire']('AUCTION_HOUSE_SHOW')
+        self.assertEqual(len(lots), 2)  # adopted once, not again on the next visit
+        activity = self.sim.g['ForeverTraderBridgeDB'].activity
+        self.assertEqual([(r.item_id, r.qty) for r in activity.values() if r.kind == 'MAIL_IN'], [(456, 13)])
 
     def test_stock_status_lists_managed_lots_and_log_explains_steps(self):
         self.assertEqual(list(self.ns.TradingStatus().values()), ['no managed stock on this character'])

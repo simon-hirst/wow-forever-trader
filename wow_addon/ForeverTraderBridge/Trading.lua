@@ -35,11 +35,14 @@ local function label(id, n)
     return string.format('%s x%d', NS.GetItemInfo(id) or ('#'..tostring(id)), n or 0)
 end
 
+local fallback = {waiting={}, lots={}}
+
 local function stock()
     local db = ForeverTraderBridgeDB
+    -- The key is known from login on; this only guards against a client without UnitGUID,
+    -- and keeps one table for the session rather than losing what is added to it.
     local key = NS.CharacterKey()
-    -- Before login finishes the key is unknown; nothing is traded then, so keep nothing.
-    if not key then return {waiting={}, lots={}, posted={}} end
+    if not key then return fallback end
     db.trading = db.trading or {}
     db.trading[key] = db.trading[key] or {waiting={}, lots={}}
     return db.trading[key]
@@ -176,6 +179,16 @@ local function pruneStock()
     end
 end
 
+local function addMailed(s, id, n)
+    for _,l in ipairs(s.lots) do
+        if l.id==id and l.mailed then
+            l.n,l.units=l.n+n,l.units+n
+            return
+        end
+    end
+    s.lots[#s.lots+1]={id=id,n=n,route='resale',cost=0,units=n,listed=0,mailed=true,name=NS.GetItemInfo(id)}
+end
+
 local function delivered(m)
     local s=stock()
     if m.kind=='sale' then
@@ -184,15 +197,7 @@ local function delivered(m)
     elseif m.kind=='return' then
         NS.Log('mail: '..label(m.id,m.n)..' came back unsold')
     elseif m.kind=='mailed' then
-        local lot
-        for _,l in ipairs(s.lots) do
-            if l.id==m.id and l.mailed then lot=l break end
-        end
-        if lot then
-            lot.n,lot.units=lot.n+m.n,lot.units+m.n
-        else
-            s.lots[#s.lots+1]={id=m.id,n=m.n,route='resale',cost=0,units=m.n,listed=0,mailed=true,name=NS.GetItemInfo(m.id)}
-        end
+        addMailed(s,m.id,m.n)
         -- No purchase: a zero-cost receipt, so every copper of the sale counts as realised.
         NS.RecordTradeReceipt('MAIL_IN',m.id,m.n,0,'confirmed','Mailed in for sale on the AH')
         NS.Log('mail: '..label(m.id,m.n)..' from '..tostring(m.sender)..' in bags, next step AH post')
@@ -537,6 +542,41 @@ function NS.TradingStatus()
     return lines
 end
 
+-- On the trader's AH visit: take over stock saved under the old shared "Wut-" key (the main
+-- does not use the AH), and adopt gathered goods in the bags that no lot covers, such as
+-- herbs collected while stock was not being saved.
+local function claimStock()
+    local db,key,legacy=ForeverTraderBridgeDB,NS.CharacterKey(),NS.LegacyCharacterKey()
+    if not key then return end
+    local s=stock()
+    local old=legacy and legacy~=key and db.trading and db.trading[legacy]
+    if old then
+        for _,lot in ipairs(old.lots or {}) do s.lots[#s.lots+1]=lot end
+        for _,o in ipairs(old.waiting or {}) do s.waiting[#s.waiting+1]=o end
+        db.trading[legacy]=nil
+        NS.Log('stock: took over '..#(old.lots or {})..' lot(s) and '..#(old.waiting or {})..' pending purchase(s) saved under '..legacy)
+    end
+    if not Bags or not Bags.GetContainerItemInfo then return end
+    local found={}
+    for bag=0,4 do
+        for slot=1,Bags.GetContainerNumSlots(bag) do
+            local info=Bags.GetContainerItemInfo(bag,slot)
+            if info and isMailedGoods(info.itemID) then found[info.itemID]=(found[info.itemID] or 0)+info.stackCount end
+        end
+    end
+    for id,n in pairs(found) do
+        local held=0
+        for _,lot in ipairs(s.lots) do
+            if lot.id==id then held=held+lot.n end
+        end
+        if n>held then
+            addMailed(s,id,n-held)
+            NS.RecordTradeReceipt('MAIL_IN',id,n-held,0,'confirmed','Gathered goods found in bags')
+            NS.Log('stock: '..label(id,n-held)..' in bags, untracked, now offered for AH sale')
+        end
+    end
+end
+
 -- The Forever client never sends MAIL_CLOSED (seen live 28 Nov 2026), so a visit also ends
 -- when the interaction manager hides it, when another window opens, or when the frame is gone.
 local function closeMail(keepLink)
@@ -583,6 +623,7 @@ f:SetScript('OnEvent',function(_,event,...)
     elseif event=='AUCTION_HOUSE_SHOW' then
         closeMail(true)
         closeMerchant()
+        claimStock()
         pausePost,postExplained,ahShownAt=false,false,GetTime()
     elseif event=='AUCTION_HOUSE_CLOSED' then
         if post then postTick() end
