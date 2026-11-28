@@ -1,3 +1,16 @@
+# Forever Trader handoff · 28 November 2026, 19:00 UTC
+
+Account and machine details are in the gitignored `HANDOFF.md`. Read its newest section first.
+
+- Live this session: mail pickup and merchant sells work end to end. Forever never sends `MAIL_CLOSED`, so a mail visit now also ends on `PLAYER_INTERACTION_MANAGER_FRAME_HIDE`, on a merchant or AH opening, or when `MailFrame` hides. Merged purchase stacks sell whole, and gear is matched by item:enchant:suffix rather than the full link.
+- Grouped AH rows ("6 available" of one unstackable item) buy one item each. The Bridge had recorded the row's quantity since 5 Nov. The ledger was corrected: realised profit is about 28.9g, not 58.7g, and pattern/plan/bag flips made only 0.6g. Don't trust per-item profit from before this fix.
+- Forever names have two parts ("Wut Bank"): `UnitName` returns "Wut" and `GetRealmName()` is always blank. Characters are now keyed by name plus player GUID. Stock under the old shared "Wut-" key moves to the trader on its first AH visit, but only if that character holds some of those items.
+- Deposit measured: 2.5% of vendor price per listed hour. quant uses 8h listings (`DEPOSIT_PERMILLE_PER_HOUR`).
+- Bets are on at the 25% cap as a calibration run. The addon journals `AH_POST` and `AH_RETURN`, and the report has a Resale calibration section. No post has gone through live yet.
+- Herbs and ore/stone/bars mailed from the main are taken from player mail as zero-cost `MAIL_IN` stock. The desktop publishes an exit for every gathered item with fresh demand. At the AH, untracked gathered goods in the trader's bags are adopted, and one Post press lists all of a lot's units, as auxForever does. `/ft post` says why a lot has no button.
+- Not verified live: the Post button and posting, sale/return mail for our posts, and the GUID key. All need a `/reload` on the bank alt first.
+- Next build after that: the Tailoring planner.
+
 # Forever Trader handoff · 28 November 2026, evening
 
 Account and machine details are in the gitignored `HANDOFF.md`. Read its newest section first.
