@@ -33,8 +33,21 @@ CREATE TABLE IF NOT EXISTS snapshot_raw (ts INTEGER PRIMARY KEY, data BLOB NOT N
 
 # Two captures of one listing (link and saved file, or two addons) are not a market move.
 SAME_LISTING_SECONDS = 180
-MAX_FLOW_GAP_SECONDS = 6 * 3600
-KEEP_RAW_SNAPSHOTS = 3
+# Only an auction in the short band (under 30 minutes left) can be seen about to expire.
+# Over a longer gap, auctions that expire unseen at the front of the book read as sales.
+MAX_FLOW_GAP_SECONDS = 30 * 60
+# Two listings this close together hold about the same number of auctions (16-minute
+# pairs differ by under 3%). A bigger difference means one of them was cut short.
+MIN_PAIR_LISTING_RATIO = 0.9
+# The client can report a cut-short replicate as a full listing (28 Nov 2026: 7,000 of
+# about 338,000 auctions, flagged full). Such a listing is dropped, not stored.
+TRUNCATED_SHARE_WITHIN_HOUR = 0.8
+TRUNCATED_SHARE_LATER = 0.4
+TRUNCATION_WINDOW_SECONDS = 24 * 3600
+# A whole house holds hundreds of thousands of auctions. Between small captures the
+# ratios above are noise, so they only apply from this many listings.
+MIN_LISTINGS_FOR_RATIO = 1000
+KEEP_RAW_SNAPSHOTS = 48     # about 670 KB each; enough to re-run the flow estimate on recent pairs
 SHORT_BAND = 1          # under 30 minutes left: gone next time probably means expired
 MIN_RELIST_MATCH = 5    # a 1-unit "relist" match would swallow ordinary gear sales
 GEAR_SALE_MAX_PREMIUM = 1.5
@@ -141,6 +154,104 @@ def estimate_flow(prev: dict[int, int], cur: dict[int, int], prev_short: dict[in
             'relisted_units': relisted, 'expired_units': expired, 'cancelled_units': sum(down.values())}
 
 
+def _auctions(rows):
+    for count, buyout, band in rows:
+        if count > 0 and buyout > 0:
+            unit = math.ceil(buyout / count)
+            if unit <= MAX_UNIT_PRICE:
+                yield count, buyout, unit, band
+
+
+def estimate_row_flow(prev_rows, cur_rows, stackable: bool) -> dict:
+    """estimate_flow, after taking out auctions a seller pulled and posted again.
+
+    An auction keeps its stack size and buyout until it goes, so rows that match on both
+    are the same auction. A seller who cancels and reposts keeps the stack size but not
+    the price, so a vanished row and a fresh row of the same size are one relist, not a
+    sale plus a new listing. Gear is one item per auction, so there each fresh listing
+    explains one vanished one. Matching starts with the cheapest vanished rows, the ones that would
+    otherwise read as sales. A fresh auction has over 30 minutes left, and a smaller row
+    at the price where a bigger one vanished is what a partial purchase leaves behind.
+    """
+    prev_levels, prev_short = levels_of(prev_rows)
+    cur_levels, _ = levels_of(cur_rows)
+    left: dict[tuple, list] = {}
+    for count, buyout, unit, band in _auctions(prev_rows):
+        left.setdefault((count, buyout), []).append(band)
+    fresh = []
+    for count, buyout, unit, band in _auctions(cur_rows):
+        bands = left.get((count, buyout))
+        if bands:
+            bands.pop()
+        elif band > SHORT_BAND:
+            fresh.append((count, unit))
+    gone = sorted((math.ceil(buyout / count), count) for (count, buyout), bands in left.items()
+                  for band in bands if band > SHORT_BAND)
+    biggest_gone = {}
+    for unit, count in gone:
+        biggest_gone[unit] = max(count, biggest_gone.get(unit, 0))
+    pool: dict[int, list] = {}
+    for count, unit in fresh:
+        if count < biggest_gone.get(unit, 0):
+            continue    # the rest of an auction someone bought part of
+        pool.setdefault(count, []).append(unit)
+    relisted = 0
+    for unit, count in gone:
+        candidates = pool.get(count)
+        match = next((i for i, other in enumerate(candidates or ()) if other != unit), None)
+        if match is None:
+            continue
+        new_unit = candidates.pop(match)
+        prev_levels[unit] -= count
+        if not prev_levels[unit]:
+            del prev_levels[unit]
+        cur_levels[new_unit] -= count
+        if not cur_levels[new_unit]:
+            del cur_levels[new_unit]
+        relisted += count
+    flow = estimate_flow(prev_levels, cur_levels, prev_short, stackable)
+    flow['relisted_units'] += relisted
+    return flow
+
+
+def looks_truncated(listings: int, ts: int, previous: tuple | None) -> bool:
+    """previous: (ts, listings) of the last stored listing before this one."""
+    if not previous or previous[1] < MIN_LISTINGS_FOR_RATIO:
+        return False
+    gap = ts - previous[0]
+    if gap <= 0 or gap > TRUNCATION_WINDOW_SECONDS:
+        return False
+    share = TRUNCATED_SHARE_WITHIN_HOUR if gap <= 3600 else TRUNCATED_SHARE_LATER
+    return listings < share * previous[1]
+
+
+def comparable(a_listings: int, b_listings: int) -> bool:
+    if max(a_listings, b_listings) < MIN_LISTINGS_FOR_RATIO:
+        return True
+    return min(a_listings, b_listings) >= MIN_PAIR_LISTING_RATIO * max(a_listings, b_listings)
+
+
+def drop_truncated_snapshots(db: sqlite3.Connection) -> list[int]:
+    """Removes stored listings that were cut short, with the flows into and out of them."""
+    rows = db.execute('SELECT ts, listings FROM snapshots ORDER BY ts').fetchall()
+    bad, previous = [], None
+    for ts, listings in rows:
+        if looks_truncated(listings, ts, previous):
+            bad.append(ts)
+        else:
+            previous = (ts, listings)
+    if bad:
+        later = {a: b for (a, _), (b, _) in zip(rows, rows[1:])}
+        with db:
+            for ts in bad:
+                for table in ('snapshot_items', 'snapshot_raw', 'snapshots'):
+                    db.execute(f'DELETE FROM {table} WHERE ts=?', (ts,))
+                db.execute('DELETE FROM flows WHERE ts_to=?', (ts,))
+                if ts in later:
+                    db.execute('DELETE FROM flows WHERE ts_to=? AND ts_from=?', (later[ts], ts))
+    return bad
+
+
 def _pack_raw(items: dict[int, list]) -> bytes:
     return zlib.compress(json.dumps({str(k): v for k, v in items.items()}, separators=(',', ':')).encode('ascii'), 6)
 
@@ -155,48 +266,51 @@ def latest_snapshot_rows(db: sqlite3.Connection) -> tuple[int, dict[int, list]] 
 
 
 def ingest_snapshot(db: sqlite3.Connection, ts: int, items: dict[int, list], complete: bool, source: str) -> bool:
-    """Store one listing and the flows since the previous one. Returns False for a repeat."""
+    """Store one listing and the flows since the previous one. Returns False for a repeat
+    or for a listing far smaller than the one before it, which was cut short."""
     near = db.execute('SELECT ts, complete FROM snapshots WHERE ts BETWEEN ? AND ? ORDER BY ts DESC LIMIT 1',
                       (ts - SAME_LISTING_SECONDS, ts + SAME_LISTING_SECONDS)).fetchone()
     if near and (near[1] or not complete):
         return False
     if not items:
         return False
+    replaced = near[0] if near else None
+    totals = [0, 0, 0]
+    summaries = []
+    for item, rows in items.items():
+        levels, short = levels_of(rows)
+        if not levels:
+            continue
+        units = sum(levels.values())
+        summaries.append((ts, item, units, len(rows), min(levels), robust_price(levels), median_price(levels)))
+        totals[0] += len(rows)
+        totals[1] += units
+        totals[2] += 1
+    before = db.execute('SELECT ts, listings, complete FROM snapshots WHERE ts < ? AND ts IS NOT ? ORDER BY ts DESC LIMIT 1',
+                        (ts, replaced)).fetchone()
+    if looks_truncated(totals[0], ts, before[:2] if before else None):
+        return False
     stack_sizes = dict(db.execute('SELECT item_id, stack FROM items'))
-    previous = db.execute('SELECT ts, data FROM snapshot_raw WHERE ts < ? ORDER BY ts DESC LIMIT 1', (ts,)).fetchone()
+    previous = db.execute('SELECT ts, data FROM snapshot_raw WHERE ts < ? AND ts IS NOT ? ORDER BY ts DESC LIMIT 1',
+                          (ts, replaced)).fetchone()
     with db:
         if near:
             # A complete copy replaces a partial one of the same listing.
             for table in ('snapshot_items', 'snapshot_raw', 'snapshots'):
                 db.execute(f'DELETE FROM {table} WHERE ts=?', (near[0],))
             db.execute('DELETE FROM flows WHERE ts_to=?', (near[0],))
-        totals = [0, 0, 0]
-        summaries = []
-        cur_levels = {}
-        cur_short = {}
-        for item, rows in items.items():
-            levels, short = levels_of(rows)
-            if not levels:
-                continue
-            cur_levels[item], cur_short[item] = levels, short
-            units = sum(levels.values())
-            summaries.append((ts, item, units, len(rows), min(levels), robust_price(levels), median_price(levels)))
-            totals[0] += len(rows)
-            totals[1] += units
-            totals[2] += 1
         db.executemany('INSERT OR REPLACE INTO snapshot_items VALUES(?,?,?,?,?,?,?)', summaries)
         db.execute('INSERT OR REPLACE INTO snapshots VALUES(?,?,?,?,?,?)',
                    (ts, source, int(complete), totals[0], totals[1], totals[2]))
         db.execute('INSERT OR REPLACE INTO snapshot_raw VALUES(?,?)', (ts, _pack_raw(items)))
-        if previous and 0 < ts - previous[0] <= MAX_FLOW_GAP_SECONDS:
-            prev_complete = db.execute('SELECT complete FROM snapshots WHERE ts=?', (previous[0],)).fetchone()
+        if (previous and before and previous[0] == before[0] and 0 < ts - previous[0] <= MAX_FLOW_GAP_SECONDS
+                and comparable(before[1], totals[0])):
             prev_items = _unpack_raw(previous[1])
             flows = []
             # An item missing from a partial listing is unknown, not sold out.
-            names = set(prev_items) | set(cur_levels) if complete and prev_complete and prev_complete[0] else set(prev_items) & set(cur_levels)
+            names = set(prev_items) | set(items) if complete and before[2] else set(prev_items) & set(items)
             for item in names:
-                prev, prev_short = levels_of(prev_items.get(item, []))
-                flow = estimate_flow(prev, cur_levels.get(item, {}), prev_short, stack_sizes.get(item, 1) > 1)
+                flow = estimate_row_flow(prev_items.get(item, []), items.get(item, []), stack_sizes.get(item, 1) > 1)
                 if any(flow.values()):
                     flows.append((previous[0], ts, item, flow['sold_units'], flow['sold_value'], flow['new_units'],
                                   flow['relisted_units'], flow['expired_units'], flow['cancelled_units']))

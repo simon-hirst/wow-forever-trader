@@ -14,7 +14,7 @@ from .market import MarketStore
 PLAN_SLOTS = 24
 HISTORY_DAYS = 14
 DEMAND_HOURS = 72
-MAX_DEMAND_INTERVAL = quant.HOUR
+MAX_DEMAND_INTERVAL = md.MAX_FLOW_GAP_SECONDS
 INTERFACE_VERSION = '16001'
 
 SCHEMA = """
@@ -31,6 +31,7 @@ def ensure_schema(db):
     md.ensure_schema(db)
     db.executescript(SCHEMA)
     db.commit()
+    md.drop_truncated_snapshots(db)
 
 
 def load_views(db, now: int) -> list[quant.ItemView]:

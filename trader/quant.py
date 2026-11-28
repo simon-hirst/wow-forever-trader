@@ -25,6 +25,9 @@ GRADE_A_HOURS, GRADE_A_FLOWS, GRADE_A_CALLS, GRADE_A_HIT_RATE = 72, 50, 5, 0.5
 GRADE_B_HOURS, GRADE_B_FLOWS = 24, 10
 
 FLOW_HALF_LIFE_HOURS = 12
+# Sweeps of the whole front and sellers pulling a batch look like one huge sale. An
+# interval counts for no more than this quantile of the item's intervals (zeros included).
+BURST_QUANTILE = 0.9
 FAIR_HALF_LIFE_HOURS = 48
 RECENT_PRICE_HOURS = 6
 MAX_BOOK_AGE = 45 * 60
@@ -124,6 +127,14 @@ def weighted_median(values: list[float], weights: list[float]) -> float:
     return pairs[-1][0]
 
 
+def burst_cap(flows) -> float:
+    """Units per hour above which one interval's sales are clipped."""
+    rates = sorted(f[2] * HOUR / (f[1] - f[0]) for f in flows if f[1] > f[0])
+    if not rates:
+        return 0.0
+    return rates[int(BURST_QUANTILE * (len(rates) - 1))]
+
+
 def compute_metrics(view: ItemView, now: int) -> Metrics | None:
     if not view.levels or not view.robust:
         return None
@@ -158,10 +169,14 @@ def compute_metrics(view: ItemView, now: int) -> Metrics | None:
     latest_sale = 0
     priced_sales = []
     flow_decay = math.log(2) / (FLOW_HALF_LIFE_HOURS * HOUR)
+    cap = burst_cap(view.flows)
     for ts_from, ts_to, sold_units, sold_value, new_units, _relisted in view.flows:
         span_hours = (ts_to - ts_from) / HOUR
         if span_hours <= 0:
             continue
+        if sold_units > cap * span_hours:
+            sold_value = sold_value * cap * span_hours / sold_units
+            sold_units = cap * span_hours
         w = math.exp(-flow_decay * max(0, now - ts_to))
         new += w * new_units
         weight_hours += w * span_hours

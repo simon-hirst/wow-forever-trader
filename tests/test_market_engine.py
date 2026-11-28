@@ -57,6 +57,30 @@ class FlowEstimate(unittest.TestCase):
     def test_new_listings_are_counted(self):
         self.assertEqual(md.estimate_flow({10: 5}, {10: 5, 11: 7}, {}, True)['new_units'], 7)
 
+    def test_a_seller_reposting_stacks_at_new_prices_is_not_a_sale(self):
+        # 28 Nov: 114 Runecloth Shoulders vanished at 2g 76s and 20 reappeared at 2g 90s.
+        flow = md.estimate_row_flow([(5, 50, 3), (7, 77, 3), (20, 240, 3)],
+                                    [(5, 45, 4), (7, 70, 4), (20, 240, 3)], True)
+        self.assertEqual((flow['sold_units'], flow['relisted_units'], flow['new_units']), (0, 12, 0))
+
+    def test_what_a_partial_purchase_leaves_is_not_a_relist(self):
+        # 20 of 20 @10 bought down to 14, and a 14-stack @12 bought outright.
+        flow = md.estimate_row_flow([(20, 200, 3), (14, 168, 3)], [(14, 140, 3)], True)
+        self.assertEqual((flow['sold_units'], flow['relisted_units']), (20, 0))
+
+    def test_gear_put_up_again_at_a_new_price_is_not_a_sale(self):
+        flow = md.estimate_row_flow([(1, 1250000, 2), (1, 1300000, 3)], [(1, 1200000, 3), (1, 1300000, 3)], False)
+        self.assertEqual((flow['sold_units'], flow['relisted_units']), (0, 1))
+        flow = md.estimate_row_flow([(1, 1250000, 2), (1, 1300000, 3)], [(1, 1300000, 3)], False)
+        self.assertEqual(flow['sold_units'], 1)
+        # An item missing from the item table is treated as gear but can still hold stacks.
+        flow = md.estimate_row_flow([(5, 500, 3), (1, 120, 3)], [(1, 90, 3)], False)
+        self.assertEqual((flow['relisted_units'], flow['sold_units']), (1, 5))
+
+    def test_an_expiring_auction_is_not_matched_as_a_relist(self):
+        flow = md.estimate_row_flow([(3, 30, 1), (20, 240, 3)], [(3, 27, 3), (20, 240, 3)], True)
+        self.assertEqual((flow['expired_units'], flow['relisted_units'], flow['new_units'], flow['sold_units']), (3, 0, 3, 0))
+
 
 class Snapshots(unittest.TestCase):
     def test_flows_are_written_between_two_listings(self):
@@ -97,6 +121,45 @@ class Snapshots(unittest.TestCase):
         md.ingest_snapshot(db, T0 + 7 * 3600, {}, True, 'test')
         md.ingest_snapshot(db, T0 + 7 * 3600, {BOLT: [(1, 50, 3)]}, True, 'test')
         self.assertEqual(db.execute('SELECT COUNT(*) FROM flows').fetchone()[0], 0)
+
+    def test_expiries_can_only_be_seen_within_30_minutes(self):
+        db = new_db()
+        md.ingest_snapshot(db, T0, {LINEN: [(20, 200, 3), (20, 240, 3)]}, True, 'test')
+        md.ingest_snapshot(db, T0 + 31 * 60, {LINEN: [(20, 240, 3)]}, True, 'test')
+        self.assertEqual(db.execute('SELECT COUNT(*) FROM flows').fetchone()[0], 0)
+
+    def test_a_listing_cut_short_is_not_stored(self):
+        # 28 Nov 14:26: the client flagged 7,000 of ~338,000 auctions as a full listing.
+        db = new_db()
+        self.assertTrue(md.ingest_snapshot(db, T0, {LINEN: [(1, 10, 3)] * 2000, BOLT: [(1, 50, 3)] * 2000}, True, 'test'))
+        self.assertFalse(md.ingest_snapshot(db, T0 + 540, {LINEN: [(1, 10, 3)] * 100}, True, 'test'))
+        self.assertEqual(db.execute('SELECT COUNT(*) FROM snapshots').fetchone()[0], 1)
+        self.assertEqual(db.execute('SELECT COUNT(*) FROM flows').fetchone()[0], 0)
+        self.assertEqual(md.latest_snapshot_rows(db)[0], T0)
+        # A later listing is judged against the last good one, and a day later anything goes.
+        self.assertTrue(md.ingest_snapshot(db, T0 + 960, {LINEN: [(1, 10, 3)] * 1990, BOLT: [(1, 50, 3)] * 2000}, True, 'test'))
+        self.assertEqual(db.execute('SELECT sold_units FROM flows WHERE item_id=?', (LINEN,)).fetchone()[0], 10)
+        self.assertTrue(md.ingest_snapshot(db, T0 + 2 * 86400, {LINEN: [(1, 10, 3)] * 100}, True, 'test'))
+
+    def test_listings_of_very_different_size_give_no_flows(self):
+        db = new_db()
+        md.ingest_snapshot(db, T0, {LINEN: [(1, 10, 3)] * 2000}, True, 'test')
+        self.assertTrue(md.ingest_snapshot(db, T0 + 900, {LINEN: [(1, 10, 3)] * 1700}, True, 'test'))
+        self.assertEqual(db.execute('SELECT COUNT(*) FROM flows').fetchone()[0], 0)
+
+    def test_cut_short_listings_already_stored_are_removed(self):
+        db = new_db()
+        md.ingest_snapshot(db, T0, {LINEN: [(1, 10, 3)] * 2000}, True, 'test')
+        with db:
+            db.execute("INSERT INTO snapshots VALUES(?, 'ahledger', 1, 7, 7, 1)", (T0 + 540,))
+            db.execute('INSERT INTO snapshot_raw VALUES(?, ?)', (T0 + 540, md._pack_raw({LINEN: [(1, 10, 3)] * 7})))
+            db.execute('INSERT INTO flows VALUES(?, ?, ?, 1993, 19930, 0, 0, 0, 0)', (T0, T0 + 540, LINEN))
+        md.ingest_snapshot(db, T0 + 1500, {LINEN: [(1, 10, 3)] * 1990}, True, 'test')
+        self.assertEqual(md.drop_truncated_snapshots(db), [T0 + 540])
+        self.assertEqual([r[0] for r in db.execute('SELECT ts FROM snapshots ORDER BY ts')], [T0, T0 + 1500])
+        self.assertEqual(db.execute('SELECT COUNT(*) FROM flows').fetchone()[0], 0)
+        self.assertEqual(md.latest_snapshot_rows(db)[0], T0 + 1500)
+        self.assertEqual(md.drop_truncated_snapshots(db), [])
 
     def test_robust_price_ignores_one_cheap_unit(self):
         self.assertEqual(md.robust_price({5: 1, 20: 1000}), 20)
@@ -181,6 +244,14 @@ class Engine(unittest.TestCase):
     def test_a_thin_market_is_not_traded(self):
         c = quant.evaluate_item(view([(50, 100)], sold_per_hour=0.5), T0, 5000)
         self.assertEqual(c.action, 'WATCH')
+
+    def test_one_sweep_does_not_set_the_sale_rate(self):
+        # 28 Nov: one interval took 746 Devilsaur Leather; the median interval took 10.
+        v = view([(50, 100)], sold_per_hour=40, hours=2.5)
+        steady = quant.compute_metrics(v, T0).sold_per_hour
+        a, b, _, _, new, rel = v.flows[3]
+        v.flows[3] = (a, b, 746, 746 * 50, new, rel)
+        self.assertAlmostEqual(quant.compute_metrics(v, T0).sold_per_hour, steady, places=6)
 
     def test_limit_leaves_margin_after_the_cut(self):
         c = quant.evaluate_item(view([(23, 5000)], sold_per_hour=200), T0, 5000)
