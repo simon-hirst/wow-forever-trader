@@ -37,10 +37,11 @@ MIN_UNITS_PER_DAY = 24
 MIN_NET_COPPER = 2
 LIQUIDITY_HORIZON_HOURS = 6
 FRONT_SHARE = 0.35
-LISTING_HOURS = 12
+LISTING_HOURS = 8           # Forever lists for 2, 8 or 24 hours; the Post button uses 8 (POST_DURATION in Trading.lua)
 HANDLING_HOURS = 2
 MAX_QUEUE_HOURS = 2
-DEPOSIT_RATE_12H = 0.15     # of vendor price, lost only if the listing expires unsold
+DEPOSIT_PERMILLE_PER_HOUR = 25  # 2.5% of vendor price per listed hour, lost only if the listing expires unsold.
+                                # Measured 28 Nov 2026: 20 Runecloth (vendor 4s) cost 400c, 1600c, 4800c for 2h, 8h, 24h.
 FALLING_SUPPLY_RATIO = 2.0
 MAX_PRICE_DROP = 0.12
 MAX_PLAN_ROWS = 150
@@ -212,8 +213,8 @@ def grade_for(m: Metrics, calls_scored: int, hit_rate: float | None) -> str:
     return 'C'
 
 
-def deposit_per_unit(vendor: int) -> int:
-    return max(1, math.ceil(vendor * DEPOSIT_RATE_12H)) if vendor > 0 else 1
+def deposit_per_unit(vendor: int, hours: int = LISTING_HOURS) -> int:
+    return max(1, -(-vendor * hours * DEPOSIT_PERMILLE_PER_HOUR // 1000)) if vendor > 0 else 1
 
 
 def auction_net(price: int) -> int:

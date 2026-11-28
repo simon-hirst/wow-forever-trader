@@ -1,5 +1,6 @@
 """The market data store and the engine that turns it into limit orders."""
 import json
+import re
 import sqlite3
 import tempfile
 import time
@@ -297,6 +298,14 @@ class Engine(unittest.TestCase):
         self.assertTrue(orders)
         self.assertNotIn(0, orders)
         self.assertLessEqual(sum((o['l'] + o['d']) * o['q'] for o in orders.values()), 525)
+
+    def test_deposit_matches_the_game_for_the_post_duration(self):
+        # 20 Runecloth (vendor 400c) quoted in game on 28 Nov 2026 by CalculateCommodityDeposit.
+        self.assertEqual([20 * quant.deposit_per_unit(400, h) for h in (2, 8, 24)], [400, 1600, 4800])
+        lua = (Path(__file__).parents[1] / 'wow_addon/ForeverTraderBridge/Trading.lua').read_text(encoding='utf-8')
+        duration = int(re.search(r'local POST_DURATION = (\d)', lua).group(1))
+        self.assertEqual({1: 2, 2: 8, 3: 24}[duration], quant.LISTING_HOURS)
+        self.assertEqual(quant.deposit_per_unit(400), 80)
 
     def test_evidence_grades(self):
         long_tape = view([(23, 5000)], sold_per_hour=200, hours=30)
