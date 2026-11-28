@@ -566,22 +566,35 @@ local function claimStock()
             s.waiting[#s.waiting+1]=o
         end
     end
+    -- Stock saved under the old shared key, and purchases made while stock was not saved
+    -- (receipts without a character), belong to the trader. Only a character holding some of
+    -- those items takes them, so the main opening the AH cannot.
     local old=legacy and legacy~=key and db.trading and db.trading[legacy]
-    if old then
+    local orphans={}
+    for _,r in ipairs(db.activity or {}) do
+        if r.character=='Unknown' and r.kind=='AH_BUY' and r.status=='confirmed' and not r.restored
+            and (r.qty or 0)>0 and (r.total or 0)>0 then orphans[#orphans+1]=r end
+    end
+    local evidence=false
+    for _,lot in ipairs(old and old.lots or {}) do evidence=evidence or bagCount(lot.id)>0 end
+    for _,o in ipairs(old and old.waiting or {}) do evidence=evidence or bagCount(o.id)>0 end
+    for _,r in ipairs(orphans) do evidence=evidence or bagCount(r.item_id)>0 end
+    if old and evidence then
         for _,lot in ipairs(old.lots or {}) do s.lots[#s.lots+1]=lot end
         for _,o in ipairs(old.waiting or {}) do place(o) end
         db.trading[legacy]=nil
         NS.Log('stock: took over '..#(old.lots or {})..' lot(s) and '..#(old.waiting or {})..' pending purchase(s) saved under '..legacy)
     end
-    -- Purchases made while stock was not being saved have receipts without a character.
-    for _,r in ipairs(db.activity or {}) do
-        if r.character=='Unknown' and r.kind=='AH_BUY' and r.status=='confirmed' and not r.restored
-            and (r.qty or 0)>0 and (r.total or 0)>0 then
+    for _,r in ipairs(evidence and orphans or {}) do
+        local _,_,_,_,_,_,_,stack,_,_,vendor=NS.GetItemInfo(r.item_id)
+        if vendor then
             r.restored=true
-            local _,_,_,_,_,_,_,stack,_,_,vendor=NS.GetItemInfo(r.item_id)
-            local route=(vendor or 0)*r.qty>r.total and 'vendor' or 'resale'
+            local route=vendor*r.qty>r.total and 'vendor' or 'resale'
             place({id=r.item_id,n=r.qty,cost=r.total,units=r.qty,route=route,commodity=(stack or 1)>1,ts=r.ts,at=0})
             NS.Log('stock: restored purchase '..label(r.item_id,r.qty)..' ('..route..')')
+        elseif C_Item and C_Item.RequestLoadItemDataByID then
+            -- Unknown vendor price: retry on the next visit rather than guess the route.
+            C_Item.RequestLoadItemDataByID(r.item_id)
         end
     end
     if not Bags or not Bags.GetContainerItemInfo then return end

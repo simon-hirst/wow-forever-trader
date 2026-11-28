@@ -344,7 +344,7 @@ class TradingLoop(unittest.TestCase):
         self.sim.set_items({456: dict(name='Peacebloom', vendor=10, stack=20, quality=1, sub='Herb', classID=7, subclassID=9)})
         self.sim.lua.execute("""
             ForeverTraderBridgeDB.trading={['Wut-']={waiting={},lots={{id=123,n=3,route='vendor',cost=18,units=3,listed=0}}}}
-            herbs=13
+            herbs, bagqty = 13, 3
             C_Container.GetContainerNumSlots=function(bag) return bag==0 and 2 or 0 end
             C_Container.GetContainerItemInfo=function(bag,slot)
                 if slot==1 and bagqty>0 then return {itemID=123,stackCount=bagqty,hyperlink='item:123'} end
@@ -372,6 +372,12 @@ class TradingLoop(unittest.TestCase):
                 {uid='3',character='Unknown',kind='AH_BUY',status='confirmed',item_id=123,qty=2,total=40,ts=GetServerTime()}}
             bagqty=3
         """)
+        self.sim.lua.execute("bagqty=0")
+        self.forever_character('00AAAAAA')  # the main holds none of it: takes nothing
+        self.sim.g['__fire']('AUCTION_HOUSE_SHOW')
+        main = self.sim.g['ForeverTraderBridgeDB'].trading['Wut-6938-00AAAAAA']
+        self.assertEqual((len(main.lots), len(main.waiting)), (0, 0))
+        self.sim.lua.execute("bagqty=3")
         self.forever_character('009FEDFF')
         self.sim.g['__fire']('AUCTION_HOUSE_SHOW')
         self.sim.g['__fire']('AUCTION_HOUSE_SHOW')
