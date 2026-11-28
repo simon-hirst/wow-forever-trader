@@ -7,6 +7,7 @@ local pendingMail, post, button, merchantWait
 local pauseMail, pausePost, pauseMerchant = false, false, false
 local nextTick = 0
 local lastReady
+local mailShownAt, merchantShownAt, mailFullLogged = 0, 0, false
 -- Forever lists for 2, 8 or 24 hours (AUCTION_DURATION_ONE..THREE), not retail's 12/24/48.
 -- 8 hours outlasts a round of undercuts without paying the 24-hour deposit.
 local POST_DURATION = 2
@@ -63,6 +64,24 @@ local function bagCount(id)
         end
     end
     return n
+end
+
+-- Whether n units of id can land in the bags: a free general slot, or room on a partial stack.
+local function fits(id, n)
+    if not Bags or not Bags.GetContainerNumFreeSlots then return true end
+    for bag=0,4 do
+        local free,family=Bags.GetContainerNumFreeSlots(bag)
+        if (free or 0)>0 and (family or 0)==0 then return true end
+    end
+    local stack=select(8,NS.GetItemInfo(id)) or 1
+    local room=0
+    for bag=0,4 do
+        for slot=1,Bags.GetContainerNumSlots(bag) do
+            local info=Bags.GetContainerItemInfo(bag,slot)
+            if info and info.itemID==id then room=room+math.max(0,stack-info.stackCount) end
+        end
+    end
+    return room>=n
 end
 
 local function returnSubject(subject, name)
@@ -193,9 +212,13 @@ local function mailTick()
         return
     end
     if C_Mail and C_Mail.IsCommandPending and C_Mail.IsCommandPending() then return end
+    local full=0
     for i=GetInboxNumItems(),1,-1 do
         local m=readMail(i)
-        if m then
+        if m and m.kind~='sale' and not fits(m.id,m.n) then
+            -- Gold can still be collected when the bags are full.
+            full=full+1
+        elseif m then
             local take
             if m.kind=='sale' then take=TakeInboxMoney else take=TakeInboxItem end
             if not take then return end
@@ -207,15 +230,20 @@ local function mailTick()
             return
         end
     end
+    if full>0 and not mailFullLogged then
+        mailFullLogged=true
+        NS.Log('mail: bags full, '..full..' auction mail(s) left; sell at a merchant, then reopen the mailbox')
+    end
 end
 
-local function findSlot(lot,whole)
+-- A bag slot holding this lot's item, of at most cap units when cap is given.
+local function findSlot(lot,cap)
     if not Bags or not Bags.GetContainerItemInfo then return end
     for bag=0,4 do
         for slot=1,Bags.GetContainerNumSlots(bag) do
             local info=Bags.GetContainerItemInfo(bag,slot)
             if info and info.itemID==lot.id and not info.isLocked and (not lot.link or lot.link==info.hyperlink)
-                and (not whole or info.stackCount<=lot.n) then return bag,slot,info end
+                and (not cap or info.stackCount<=cap) then return bag,slot,info end
         end
     end
 end
@@ -224,7 +252,7 @@ end
 -- into an empty compatible slot when personal items share the same stack.
 local function splitForMerchant(lot)
     if not (GetCursorInfo and Bags.SplitContainerItem and Bags.PickupContainerItem) or GetCursorInfo() then return end
-    local bag,slot,info=findSlot(lot,false)
+    local bag,slot,info=findSlot(lot)
     if not bag or info.stackCount<=lot.n then return end
     for dest=0,4 do
         local family
@@ -247,6 +275,22 @@ local function splitForMerchant(lot)
     end
 end
 
+-- Vendor-route units of this item (same link for gear) across every managed lot that
+-- still makes money at the merchant. Separate purchases merge into one bag stack.
+local function vendorUnits(lot,unit,take)
+    local n=0
+    for _,o in ipairs(stock().lots) do
+        if o.id==lot.id and o.route=='vendor' and o.link==lot.link and o.n>0 and unit*o.units>o.cost then
+            if take then
+                local k=math.min(take,o.n)
+                o.n,take=o.n-k,take-k
+            end
+            n=n+o.n
+        end
+    end
+    return n
+end
+
 local function merchantTick()
     if pauseMerchant or not Bags or not Bags.UseContainerItem then return end
     if merchantWait then
@@ -262,18 +306,17 @@ local function merchantTick()
         return
     end
     for _,lot in ipairs(stock().lots) do
-        if lot.n>0 and lot.route=='vendor' then
-            local bag,slot,info=findSlot(lot,true)
+        local unit=lot.n>0 and lot.route=='vendor' and select(11,NS.GetItemInfo(lot.link or lot.id))
+        if unit and unit*lot.units>lot.cost then
+            -- A stack made only of our purchases is sold whole; a shared one is split first.
+            local bag,slot,info=findSlot(lot,vendorUnits(lot,unit))
             if not bag and splitForMerchant(lot) then return end
             if bag then
-                local unit=select(11,NS.GetItemInfo(info.hyperlink or lot.id))
-                if unit and unit*lot.units>lot.cost then
-                    merchantWait={lot=lot,n=info.stackCount,before=bagCount(lot.id),money=GetMoney(),
-                                  payout=unit*info.stackCount,at=GetTime()}
-                    lot.n=lot.n-info.stackCount
-                    Bags.UseContainerItem(bag,slot)
-                    return
-                end
+                local payout=(select(11,NS.GetItemInfo(info.hyperlink or lot.id)) or unit)*info.stackCount
+                merchantWait={lot=lot,n=info.stackCount,before=bagCount(lot.id),money=GetMoney(),payout=payout,at=GetTime()}
+                vendorUnits(lot,unit,info.stackCount)
+                Bags.UseContainerItem(bag,slot)
+                return
             end
         end
     end
@@ -291,7 +334,7 @@ local function candidate()
             if order and order.e and order.t>0 then exit={p=order.t,q=order.q} end
         end
         if lot.n>0 and lot.route=='resale' and exit and exit.p>0 then
-            local bag,slot,info=findSlot(lot,false)
+            local bag,slot,info=findSlot(lot)
             if bag then
                 local n=math.min(lot.n,info.stackCount,exit.q-(s.posted[lot.id] or 0))
                 if n>0 then
@@ -395,27 +438,53 @@ function NS.TradingStatus()
     return lines
 end
 
+-- The Forever client never sends MAIL_CLOSED (seen live 28 Nov 2026), so a visit also ends
+-- when the interaction manager hides it, when another window opens, or when the frame is gone.
+local function closeMail(keepLink)
+    if not mailOpen then return end
+    mailOpen=false
+    if pendingMail then mailTick() end
+    pendingMail=nil
+    if not keepLink and not NS.Settings().walletStream then NS.Link.Close() end
+end
+
+local function closeMerchant()
+    if not merchantOpen then return end
+    merchantOpen=false
+    if merchantWait then merchantTick() end
+    merchantWait=nil
+end
+
 local f=CreateFrame('Frame')
 for _,event in ipairs({'MAIL_SHOW','MAIL_CLOSED','MAIL_FAILED','MERCHANT_SHOW','MERCHANT_CLOSED',
-    'AUCTION_HOUSE_SHOW','AUCTION_HOUSE_CLOSED','AUCTION_HOUSE_POST_WARNING','AUCTION_HOUSE_AUCTION_CREATED','AUCTION_HOUSE_SHOW_ERROR'}) do
+    'PLAYER_INTERACTION_MANAGER_FRAME_HIDE','AUCTION_HOUSE_SHOW','AUCTION_HOUSE_CLOSED',
+    'AUCTION_HOUSE_POST_WARNING','AUCTION_HOUSE_AUCTION_CREATED','AUCTION_HOUSE_SHOW_ERROR'}) do
     NS.Listen(f,event)
 end
-f:SetScript('OnEvent',function(_,event)
+f:SetScript('OnEvent',function(_,event,...)
     if event=='MAIL_SHOW' then
-        mailOpen,pauseMail=true,false
+        closeMerchant()
+        mailOpen,pauseMail,mailShownAt,mailFullLogged=true,false,GetTime(),false
         NS.Link.Open()
-    elseif event=='MAIL_CLOSED' then
-        mailOpen=false
-        if pendingMail then mailTick() end
-        pendingMail=nil
-        if not NS.Settings().walletStream then NS.Link.Close() end
-    elseif event=='MAIL_FAILED' then pendingMail,pauseMail=nil,true
-    elseif event=='MERCHANT_SHOW' then merchantOpen,pauseMerchant=true,false
-    elseif event=='MERCHANT_CLOSED' then
-        merchantOpen=false
-        if merchantWait then merchantTick() end
-        merchantWait=nil
-    elseif event=='AUCTION_HOUSE_SHOW' then pausePost=false
+    elseif event=='MAIL_CLOSED' then closeMail()
+    elseif event=='MAIL_FAILED' then
+        -- Usually full bags. The mail stays in the inbox for the next visit.
+        NS.Log('mail pickup paused: the game refused '..(pendingMail and label(pendingMail.id,pendingMail.n) or 'a take')..
+            ' (bags full?); reopen the mailbox to retry')
+        pendingMail,pauseMail=nil,true
+    elseif event=='MERCHANT_SHOW' then
+        closeMail(true)
+        merchantOpen,pauseMerchant,merchantShownAt=true,false,GetTime()
+    elseif event=='MERCHANT_CLOSED' then closeMerchant()
+    elseif event=='PLAYER_INTERACTION_MANAGER_FRAME_HIDE' then
+        local kind=...
+        local types=Enum and Enum.PlayerInteractionType
+        if types and kind==types.MailInfo then closeMail()
+        elseif types and kind==types.Merchant then closeMerchant() end
+    elseif event=='AUCTION_HOUSE_SHOW' then
+        closeMail(true)
+        closeMerchant()
+        pausePost=false
     elseif event=='AUCTION_HOUSE_CLOSED' then
         if post then postTick() end
         -- The server still required its second press when this visit ended.
@@ -431,7 +500,10 @@ f:SetScript('OnEvent',function(_,event)
     end
 end)
 f:SetScript('OnUpdate',function()
-    if not (mailOpen or merchantOpen or NS.AuctionHouseOpen) or GetTime()<nextTick or not NS.Settings().auto then return end
+    if not (mailOpen or merchantOpen or NS.AuctionHouseOpen) or GetTime()<nextTick then return end
     nextTick=GetTime()+0.5
+    if mailOpen and MailFrame and not MailFrame:IsShown() and GetTime()-mailShownAt>2 then closeMail() end
+    if merchantOpen and MerchantFrame and not MerchantFrame:IsShown() and GetTime()-merchantShownAt>2 then closeMerchant() end
+    if not NS.Settings().auto then return end
     if mailOpen then mailTick() elseif merchantOpen then merchantTick() elseif NS.AuctionHouseOpen then postTick() end
 end)

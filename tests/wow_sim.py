@@ -80,10 +80,12 @@ class WowSim:
             lua_tiers[i] = self.lua.table(p=price, q=qty)
         self.g['__ah'].commodity[item_id] = lua_tiers
 
-    def set_gear(self, item_id: int, auctions: list[tuple[int, int]]):
+    def set_gear(self, item_id: int, auctions: list[tuple]):
+        """(auction id, buyout) per auction, or (auction id, unit buyout, count) for one
+        seller's identical items grouped into a single row."""
         lua_auctions = self.lua.table()
-        for i, (auction_id, buyout) in enumerate(auctions, 1):
-            lua_auctions[i] = self.lua.table(id=auction_id, buyout=buyout)
+        for i, (auction_id, buyout, *count) in enumerate(auctions, 1):
+            lua_auctions[i] = self.lua.table(id=auction_id, buyout=buyout, count=count[0] if count else 1)
         self.g['__ah'].gear[item_id] = lua_auctions
 
     def login(self):

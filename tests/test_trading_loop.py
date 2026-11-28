@@ -72,10 +72,10 @@ class TradingLoop(unittest.TestCase):
         self.sim.login()
 
     def collect(self, contents):
+        # The Forever client sends MAIL_SHOW but never MAIL_CLOSED (seen live, 28 Nov 2026).
         self.sim.lua.execute('inbox=' + contents)
         self.sim.g['__fire']('MAIL_SHOW')
         self.sim.run(4)
-        self.sim.g['__fire']('MAIL_CLOSED')
 
     def purchase(self, route, price):
         deal=self.sim.lua.table(item_id=123, deal_reason=route, commodity=True)
@@ -152,6 +152,52 @@ class TradingLoop(unittest.TestCase):
         self.sim.lua.execute('bagqty=3')
         self.sim.run(2)
         self.assertEqual((self.sim.g['vendorCalls'], self.sim.g['bagqty']), (1,0))
+
+    def log(self):
+        return '\n'.join(self.sim.g['ForeverTraderBridgeDB'].log.values())
+
+    def test_merchant_sells_after_a_mailbox_visit_that_never_reported_closing(self):
+        self.purchase('vendor', 18)
+        self.sim.g['__fire']('MERCHANT_SHOW')
+        self.sim.run(2)
+        self.assertEqual((self.sim.g['vendorCalls'], self.sim.g['bagqty']), (1, 0))
+        self.assertIn('vendor: sold Cloth x3 for 30c', self.log())
+
+    def test_the_interaction_manager_or_a_hidden_mail_window_ends_the_visit(self):
+        self.sim.g['__fire']('MAIL_SHOW')
+        self.sim.g['__fire']('PLAYER_INTERACTION_MANAGER_FRAME_HIDE', 'MailInfo')
+        self.sim.lua.execute("inbox={{kind='seller',n=1,gross=100,money=96,dep=1,cut=5}}")
+        self.sim.run(2)
+        self.assertEqual(len(self.sim.g['inbox']), 1)
+        self.sim.lua.execute("MailFrame={IsShown=function() return false end}")
+        self.sim.g['__fire']('MAIL_SHOW')
+        self.sim.run(0.6)
+        self.assertEqual(len(self.sim.g['inbox']), 0)
+        self.sim.lua.execute("inbox={{kind='seller',n=1,gross=100,money=96,dep=1,cut=5}}")
+        self.sim.run(4)
+        self.assertEqual(len(self.sim.g['inbox']), 1)
+
+    def test_full_bags_leave_item_mail_but_still_collect_gold(self):
+        self.sim.lua.execute("C_Container.GetContainerNumFreeSlots=function() return 0, 0 end; bagqty=20")
+        self.collect("{{kind='buyer',item=true,n=3,gross=18},{kind='seller',n=1,gross=100,money=96,dep=1,cut=5}}")
+        self.assertEqual([m.kind for m in self.sim.g['inbox'].values()], ['buyer'])
+        self.assertIn('mail: bags full, 1 auction mail(s) left', self.log())
+
+    def test_a_refused_take_is_logged_and_pauses_pickup(self):
+        self.sim.lua.execute("function TakeInboxItem() __fire('MAIL_FAILED') end")
+        self.collect("{{kind='buyer',item=true,n=3,gross=18}}")
+        self.assertIn('mail pickup paused: the game refused Cloth x3', self.log())
+        self.assertEqual(len(self.sim.g['inbox']), 1)
+
+    def test_purchases_merged_into_one_stack_sell_together(self):
+        self.purchase('vendor', 18)
+        self.purchase('vendor', 18)
+        self.assertEqual(self.sim.g['bagqty'], 6)
+        self.sim.g['__fire']('MERCHANT_SHOW')
+        self.sim.run(2)
+        self.assertEqual((self.sim.g['vendorCalls'], self.sim.g['bagqty']), (1, 0))
+        self.assertIn('vendor: sold Cloth x6 for 60c', self.log())
+        self.assertEqual(list(self.ns.TradingStatus().values()), ['no managed stock on this character'])
 
     def test_stock_status_lists_managed_lots_and_log_explains_steps(self):
         self.assertEqual(list(self.ns.TradingStatus().values()), ['no managed stock on this character'])

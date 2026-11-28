@@ -453,7 +453,9 @@ C_AuctionHouse = {
     GetItemSearchResultInfo = function(key, i)
         local a = (__ah.gear[key.itemID] or {})[i]
         if a then
-            return {itemKey = key, itemLink = 'item:' .. key.itemID, quantity = 1, auctionID = a.id, buyoutAmount = a.buyout, bidAmount = nil, minBid = nil,
+            -- As on Forever, one seller's identical unstackable items share a row: quantity is
+            -- how many are left and buyoutAmount is the price of one.
+            return {itemKey = key, itemLink = 'item:' .. key.itemID, quantity = a.count or 1, auctionID = a.id, buyoutAmount = a.buyout, bidAmount = nil, minBid = nil,
                     owners = {'someone'}, totalNumberOfOwners = 1, timeLeft = 2, containsOwnerItem = false, containsAccountItem = false}
         end
     end,
@@ -517,7 +519,7 @@ C_AuctionHouse = {
             for id, auctions in pairs(__ah.gear) do
                 for i, a in ipairs(auctions) do
                     if a.id == auctionID then
-                        table.remove(auctions, i)
+                        if (a.count or 1) > 1 then a.count = a.count - 1 else table.remove(auctions, i) end
                         __money = __money - amount
                         __ah.bought = __ah.bought or {}
                         table.insert(__ah.bought, {id = id, n = 1, total = amount, auction = auctionID})

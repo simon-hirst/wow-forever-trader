@@ -1236,6 +1236,20 @@ class ConfirmWithRealAux(unittest.TestCase):
         self.sim.run(5)
         self.assertEqual(self.sim.bought()[-1]['auction'], 503)
 
+    def test_a_grouped_row_of_unstackable_items_buys_and_tracks_one(self):
+        # Forever shows one seller's identical patterns as one row, "6 available" (28 Nov 2026).
+        self.sim.set_gear(HATCHET, [(601, 500, 6)])
+        self.start()
+        self.wait_ready()
+        self.sim.press()
+        self.assertTrue(self.sim.run_until(lambda: len(self.sim.bought()) == 1, timeout=5))
+        self.sim.run(3)
+        activity = self.sim.lua.eval('ForeverTraderBridgeDB.activity')
+        self.assertEqual([(r.qty, r.total, r.status) for r in activity.values() if r.kind == 'AH_BUY'],
+                         [(1, 500, 'confirmed')])
+        waiting = self.sim.lua.eval('ForeverTraderBridgeDB.trading')['Tester-SimRealm'].waiting
+        self.assertEqual([(o.id, o.n, o.cost) for o in waiting.values()], [(HATCHET, 1, 500)])
+
     def test_right_click_skips_and_scanning_resumes(self):
         self.sim.set_commodity(LINEN, [(10, 40)])
         self.start()

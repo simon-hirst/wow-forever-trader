@@ -396,11 +396,17 @@ local function cacheItemAuctions(itemKey)
     if not itemKey or not AH or not AH.GetNumItemSearchResults then return end
     local ok,count=pcall(AH.GetNumItemSearchResults,itemKey)
     if not ok or type(count)~='number' then return end
+    local stack=GetItemInfo and select(8,GetItemInfo(itemKey.itemID))
     for i=1,math.min(count,400) do
         local good,r=pcall(AH.GetItemSearchResultInfo,itemKey,i)
         if good and r and r.auctionID and r.buyoutAmount and r.buyoutAmount>0 then
-            auctionCache[r.auctionID]={id=itemKey.itemID,qty=r.quantity or 1,
-                cost=r.buyoutAmount,ts=GetTime()}
+            local qty=r.quantity or 1
+            -- One seller's identical unstackable items share a row ("6 available"). A purchase
+            -- from it takes one of them for buyoutAmount, so the row's quantity is not what was bought.
+            if qty>1 and stack==1 then qty=1 end
+            if qty==1 or (stack or 0)>1 then
+                auctionCache[r.auctionID]={id=itemKey.itemID,qty=qty,cost=r.buyoutAmount,ts=GetTime()}
+            end
         end
     end
 end
@@ -439,7 +445,8 @@ for _,ev in ipairs({
     'PLAYER_LOGIN','PLAYER_ENTERING_WORLD','PLAYER_MONEY','BAG_UPDATE_DELAYED',
     'AUCTION_HOUSE_SHOW','AUCTION_HOUSE_CLOSED','MERCHANT_SHOW','MERCHANT_CLOSED',
     'COMMODITY_PURCHASED','COMMODITY_PURCHASE_SUCCEEDED','ITEM_PURCHASED','COMMODITY_PRICE_UPDATED',
-    'AUCTION_HOUSE_PURCHASE_COMPLETED','ITEM_SEARCH_RESULTS_UPDATED','ITEM_SEARCH_RESULTS_ADDED'
+    'AUCTION_HOUSE_PURCHASE_COMPLETED','ITEM_SEARCH_RESULTS_UPDATED','ITEM_SEARCH_RESULTS_ADDED',
+    'PLAYER_INTERACTION_MANAGER_FRAME_HIDE'
 }) do listen(txnFrame, ev) end
 
 txnFrame:SetScript('OnEvent',function(_,event,...)
@@ -467,7 +474,9 @@ txnFrame:SetScript('OnEvent',function(_,event,...)
         mode='MERCHANT';merchantMoney=GetMoney()
         merchantBags,merchantUnitPrices=bagSnapshot()
         previousMoney=merchantMoney;recordWallet()
-    elseif event=='MERCHANT_CLOSED' then
+    elseif event=='MERCHANT_CLOSED' or (event=='PLAYER_INTERACTION_MANAGER_FRAME_HIDE'
+            and Enum and Enum.PlayerInteractionType and ...==Enum.PlayerInteractionType.Merchant) then
+        if mode~='MERCHANT' and merchantMoney==nil then return end
         merchantToken=merchantToken+1
         local token=merchantToken
         flushToken=flushToken+1
