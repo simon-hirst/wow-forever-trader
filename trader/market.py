@@ -340,8 +340,10 @@ class MarketStore:
 
     def trading_character(self):
         """The character that trades: the one on the newest AH or merchant receipt."""
+        # "Unknown" marks receipts from a session that could not tell characters apart.
         row=self.db.execute("""SELECT character FROM automatic_events WHERE kind IN
-            ('AH_BUY','AH_SELL','AH_POST','VENDOR_SELL') ORDER BY time DESC, CAST(uid AS INTEGER) DESC LIMIT 1""").fetchone()
+            ('AH_BUY','AH_SELL','AH_POST','VENDOR_SELL') AND character!='Unknown'
+            ORDER BY time DESC, CAST(uid AS INTEGER) DESC LIMIT 1""").fetchone()
         return row[0] if row else None
 
     def latest_wallet(self):

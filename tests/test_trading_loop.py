@@ -45,7 +45,8 @@ class ResaleCalibration(unittest.TestCase):
     def test_cash_is_the_trading_characters_even_after_another_logs_in(self):
         with tempfile.TemporaryDirectory() as tmp, MarketStore(Path(tmp)) as store:
             ts = 1795870000
-            store.ingest_activity({'activity': [parse_live_receipt(f'FTREC1|1|{ts}|Wut-Bank|AH_BUY|123|1|50|confirmed')],
+            store.ingest_activity({'activity': [parse_live_receipt(f'FTREC1|1|{ts}|Wut-Bank|AH_BUY|123|1|50|confirmed'),
+                                                parse_live_receipt(f'FTREC1|2|{ts+5}|Unknown|AH_BUY|123|1|50|confirmed')],
                                    'wallets': [dict(character='Wut-Bank', copper=626949, ts=ts),
                                                dict(character='Wut-The', copper=204030, ts=ts + 60)]})
             self.assertEqual(store.latest_wallet()[:2], ('Wut-Bank', 626949))
