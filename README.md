@@ -1,185 +1,398 @@
-# Forever Trader v0.3.3 — WoW Forever 1.60.1 desktop market terminal
+# WoW Forever Trader
 
-## v0.3.3 — quick-sniper selection fix and safeguards
+[![Download for Windows](https://img.shields.io/badge/Download_for_Windows-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/simon-hirst/wow-forever-trader/releases/latest/download/ForeverTrader.exe)
+[![Download Source & Addon](https://img.shields.io/badge/Download_Source_%26_Addon-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://github.com/simon-hirst/wow-forever-trader/releases/latest/download/ForeverTrader-source.zip)
 
-- Fixed a bug that could leave the optional quick-buy overlay stuck at CHECK because the Sniper's internal selection is private. The overlay now reads the actual selected row.
-- All clicks still go through auxForever's live refresh and original Buy / Confirm mechanism.
-- Limits overlay commodity orders to at most five units, estimates spending against a 5s reserve, and disables the overlay's Confirm when the actual server quote would violate that reserve.
-- Prevents switching to another item while the existing buy bar has an outstanding server quote.
-- Patch auxForever **separately**, with WoW closed: `powershell -ExecutionPolicy Bypass -File .\INSTALL_QUICK_SNIPE_WINDOWS.ps1`. Use `-Uninstall` to remove it.
-- The in-game overlay has not been tested in the user's live client; begin with one low-value vendor-only flip.
+[![Latest release](https://img.shields.io/github/v/release/simon-hirst/wow-forever-trader)](https://github.com/simon-hirst/wow-forever-trader/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/simon-hirst/wow-forever-trader/total)](https://github.com/simon-hirst/wow-forever-trader/releases)
+[![Build](https://github.com/simon-hirst/wow-forever-trader/actions/workflows/windows-release.yml/badge.svg)](https://github.com/simon-hirst/wow-forever-trader/actions/workflows/windows-release.yml)
+[![Stars](https://img.shields.io/github/stars/simon-hirst/wow-forever-trader)](https://github.com/simon-hirst/wow-forever-trader/stargazers)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2011-0078D4)](https://github.com/simon-hirst/wow-forever-trader/releases/latest)
+[![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![Lua](https://img.shields.io/badge/Addon-Lua-2C2D72?logo=lua&logoColor=white)](https://www.lua.org/)
+[![SQLite](https://img.shields.io/badge/Storage-SQLite-003B57?logo=sqlite&logoColor=white)](https://www.sqlite.org/)
 
-## v0.3.2 — next-session trading improvements
+**A desktop market terminal for the WoW Forever Auction House.**
 
-- Merchant sale tracking waits for both bag changes and wallet changes before confirming a vendor payout. It caches item-link NPC prices while items are still in your bags. Mixed purchases/sales are **REVIEW**, not fictitious profit.
-- AH commodity purchase detection listens to successful-purchase messages and captures your clicked quantity from the existing game API (without making purchases). Extra evidence may turn previous missing IDs into confirmed receipts.
-- New `wallet_changes.csv` export tracks each observed wallet delta, character, time and context (AH, MERCHANT or WORLD). It helps distinguish an actual loss from a stale saved balance; `/reload` is still required.
-- Optional `INSTALL_QUICK_SNIPE_WINDOWS.ps1` adds a **manual-click, cursor-adjacent vendor-deal button** to an installed auxForever Sniper. It selects a deal, waits for auxForever's existing live price check, then uses the original Buy/Confirm button logic on your separate clicks. Nothing buys itself; not tested in your live client. Restart WoW after patching. To remove it, use `-Uninstall`.
-- No retroactive reconstruction of old trades. Use fresh deals after updating to validate receipts.
+Forever Trader is a free Windows desktop application for researching Auction House prices, identifying potential vendor flips, monitoring price movements and tracking your actual trading activity in WoW Forever.
 
-## v0.3.1 — Windows release build fix
+It reads local Auctionator SavedVariables and, with the optional Forever Trader Bridge addon, captures detailed price tiers and trading receipts from searches and transactions you perform in-game. All market analysis and journal data are stored locally.
 
-- Explicit SQLite database lifetime management and guaranteed test cleanup on Windows.
-- Close the app database connection on window close and before applying source updates.
-- Fixes WinError 32 during GitHub Actions tests; no trading or SavedVariables data changes.
+The project is designed for manual trading. The desktop app does not place auctions, buy items or automate gameplay. An optional, separately installed auxForever overlay provides user-clicked shortcuts with safeguards; it does not buy or confirm automatically.
 
+## Features
 
-A **Windows 11 desktop trading-research app** for WoW Forever's Auction House, tested with Auctionator **dbversion 8 CBOR** `Auctionator.lua` market data and optional `auxForever.lua` item names. Designed for the early EU Horde PvP economy with a starting bankroll of **43s 38c** with a default aggressive 5s reserve; these settings are editable.
+- **Market dashboard** — Browse imported Auction House price observations and your last saved wallet balance.
+- **Market movers** — Compare recorded prices and availability across distinct Auctionator snapshots.
+- **Order book** — Inspect captured price tiers, depth, affordability and possible resale gaps.
+- **Vendor flips** — Identify listings that may be cheaper than their NPC vendor value.
+- **Watchlist** — Set personal price targets and receive alerts when newly imported snapshots match them.
+- **Trading journal** — Record purchases and sales with FIFO cost accounting, auction commission and manually entered fees.
+- **Automatic activity tracking** — Import evidence-backed Auction House purchases and NPC sales from the Bridge addon.
+- **Wallet history** — Track observed wallet changes, including activity that cannot be confidently matched to individual trades.
+- **Risk controls** — Account for available cash, a configurable reserve and limits on speculative positions.
+- **Local exports** — Export CSV data and a ZIP for independent analysis or optional AI-assisted research.
+- **Automatic update checks** — User-approved updates for both the Windows executable and Python source, verified against published SHA-256 checksums.
+- **Local storage** — No Forever Trader account or central market-data server required.
 
-## NEW in v0.3.0 — automatic trading receipts and wallet tracking
+## Download
 
-**The Bridge addon has changed. You MUST reinstall `wow_addon/ForeverTraderBridge` by running `INSTALL_ADDON_WINDOWS.cmd` with WoW closed.** Then restart WoW. The Windows app still reads the same SavedVariables file.
+### Windows 11 (64-bit)
 
-1. When you use auxForever Sniper to buy an item, the Bridge listens to the official `COMMODITY_PURCHASED`, `ITEM_PURCHASED`, and `AUCTION_HOUSE_PURCHASE_COMPLETED` events. It watches the wallet debits. Only a purchase matched to **one** debit and a known quantity is a **CONFIRMED AH BUY**.
-2. When you sell at an NPC merchant, the Bridge compares your before/after bag contents and wallet. Only item decreases whose known NPC prices exactly explain the wallet gain become **CONFIRMED NPC SELL** entries. Other changes are marked REVIEW, never automatically counted as profit.
-3. Run `/ftmoney` in game to see the last wallet balance and transaction event count. Use `/reload` or logout to save data to disk. The Windows **AUTO ACTIVITY** tab then imports it and displays confirmed/reviewed events. Confirmed events are automatically written once into the existing FIFO Trade Journal (no manual duplicates).
-4. Confirmed buy/sell matches generate measured *realised vendor trading profit* without AH selling fees. REVIEW events are excluded; use **Verify selected receipt** only when you have checked its actual item, quantity and total copper. Non-item-specific wallet changes require manual bookkeeping.
-5. The **Last saved wallet** dashboard card shows the game's last saved balance, NOT the Python journal's extrapolated balance. This may lag until `/reload`. We do **not** reconstruct transactions from before the Bridge upgrade. The user-reported 54s 77c remains the prior reference point, not a proven profit baseline for new automatic receipts.
+[![Download ForeverTrader.exe](https://img.shields.io/badge/Download_ForeverTrader.exe-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/simon-hirst/wow-forever-trader/releases/latest/download/ForeverTrader.exe)
 
-**Limitations:** The addon records in-game events only while it is enabled. NPC selling is inferred conservatively; ambiguous actions (bulk sales, repairs, missing item data, bids, auction mail payouts) are not treated as profit. It does not automatically buy, sell, click or send game data over the internet. Review event accuracy in the first live session; the new addon has passed file/parser tests but has not yet been tested inside your WoW client.
+[![Download Companion Addon & Source](https://img.shields.io/badge/Download_Companion_Addon_%26_Source-3776AB?style=for-the-badge&logo=github&logoColor=white)](https://github.com/simon-hirst/wow-forever-trader/releases/latest/download/ForeverTrader-source.zip)
 
-### GitHub Releases auto-update for BOTH Windows EXE and Python source
+The standalone executable does not require Python. Download the source ZIP as well if you want to install the companion addon or optional auxForever overlay.
 
-- `Check updates` and periodic checks now work for the *Python-source launcher* as well as the compiled EXE. Once a signed-in user publishes a newer GitHub Release, the app will ask permission, fetch and SHA-256 check the correct asset (`ForeverTrader-source.zip` or `ForeverTrader.exe`), exit, replace project files and restart. The data in `%APPDATA%\ForeverTrader` is unaffected. The ZIP installer allows only listed project files and rejects traversal paths. In **Settings**, check **Keep existing in-game Forever Trader Bridge synced to app updates** to have the app copy its bundled Bridge files into an already installed game addon when they change; an initial manual addon installation is still required.
-- The GitHub Actions workflow builds and publishes `ForeverTrader.exe`, `ForeverTrader.exe.sha256`, `ForeverTrader-source.zip` and `ForeverTrader-source.zip.sha256` on `v*` tags.
-- **Release publishing is NOT active until you create a GitHub repository.** For the initial setup, run `powershell -ExecutionPolicy Bypass -File .\SETUP_GITHUB_WINDOWS.ps1` from the extracted folder after installing Git and the `gh` CLI. It will ask you to authorise GitHub, create/push `simon-hirst/wow-forever-trader`, and publish tag `v0.3.0` (unless already present). No credentials are bundled. You can instead follow the manual instructions below.
-- Later changes still require a new source release/commit; ChatGPT cannot edit or ship updates in the background.
+See [all releases](https://github.com/simon-hirst/wow-forever-trader/releases) for version history and checksum files.
 
-## What's fixed in v0.2.1 — accurate scans and NPC flip tracking
+> Windows may display a warning for an unsigned executable. Review the source or build the application yourself if you prefer. Checksum verification detects corruption or a mismatch with the published asset; it is not proof of publisher identity.
 
-- New **VENDOR FLIPS** tab isolates below-vendor candidates from captured auction depth. The item must still be checked in-game. Sniper alerts do not automatically reach the Windows app until the item is searched/captured and saved with `/reload`.
-- **Complete NPC flip** button records an already-executed AH purchase and an NPC sale in one operation. Do not use it if you separately recorded either side.
-- Trades explicitly distinguish **AH** sales (5% commission) and **VENDOR** sales (no auction-house commission). Existing journal entries are migrated and remain AH transactions. Realised NPC profit is shown separately.
-- Buy-side miscellaneous fees are allocated to FIFO cost basis as inventory sells.
+## Quick start
 
-## What's fixed in v0.2.1 — reliable independent scans
+1. Install and enable **Auctionator** in your WoW Forever client. auxForever is optional for basic market tracking.
+2. Perform an Auctionator scan and type `/reload` in-game (or log out) to save its market data.
+3. Download and launch `ForeverTrader.exe`.
+4. Open **Settings** and select your `Auctionator.lua` SavedVariables file if it was not detected automatically.
+5. Set your starting bankroll and reserve to match your own character. The included defaults originated from a small test bankroll, not a recommendation for every player.
+6. Click **Refresh file** to import your saved scan.
+7. Use **MARKET MOVERS** after another distinct scan, set up your **WATCHLIST**, or install the companion addon for detailed price tiers and receipts.
 
-- **Data-quality fix:** Auctionator can save changed prices without changing its `TimeOfLastBrowseScan`. The desktop app now updates that timestamp's existing observations instead of treating them as additional independent scans.
-- **Automatic repair of v0.2.0 databases:** On launch, duplicate scan timestamps are collapsed, retaining the newest values. Your trade journal, watchlist and detailed order books are preserved.
-- **Better names:** Order-book rows use previously learned item names from Auctionator/auxForever rather than `Item #954` when possible.
-- The stronger `RECHECK` signals now require genuinely distinct scan timestamps. Thin-book manual inspections still work immediately.
+### Finding your SavedVariables
 
-## What's new in v0.2.0 — real auction price-depth research
+The typical location is:
 
-- **ORDER BOOK** tab ranks freshly captured, **complete** detail-search results by affordability and market depth. It distinguishes **VENDOR** opportunities from speculative **INSPECT** candidates; others are SKIP, CAUTION, PARTIAL, STALE, or REVIEW.
-- The bundled **ForeverTraderBridge** WoW addon passively records the price tiers of searches **you make in auxForever, Auctionator, or the default AH**, using official `C_AuctionHouse` search-result events. It never sends its own queries, places bids, buys, or uploads data.
-- Analysis rejects cheap-tier inventory that would require too much of your 43s 38c bankroll to clear. The maximum speculative position defaults to **25% of unreserved cash**, with a hard cap of 5 units in a cheap tier. These are adjustable in source, not a guarantee of success.
-- Only **commodities** get automated resale-gap scoring; individual equipment auctions can have varying stack sizes and are marked for manual review. If the game reports incomplete search results, the app marks them PARTIAL.
-- `order_books.csv` is now included in ChatGPT exports, alongside existing Auctionator pricing history and journal data.
-- The app treats depth older than **10 minutes as STALE**, even if the saved file remains unchanged. A hypothetical resale at the next asking price is **not evidence of demand, sales, or realizable profit**. Deposits are *not* included in the speculative net-profit estimate.
-- Upgrade preserves the SQLite trading history under `%APPDATA%\ForeverTrader\market.sqlite3`.
+```text
+World of Warcraft\_forever_\WTF\Account\<account>\SavedVariables\
+```
 
-### Install the companion addon (required for depth scanning)
+| File | Purpose |
+| --- | --- |
+| `Auctionator.lua` | Stored market observations (Auctionator dbversion 8 CBOR format) |
+| `auxForever.lua` | Optional item-name lookup |
+| `ForeverTraderBridge.lua` | Captured price tiers, wallet changes and trading receipts |
 
-1. Close WoW. Double-click **`INSTALL_ADDON_WINDOWS.cmd`** in this extracted project folder, or manually copy `wow_addon\ForeverTraderBridge` into `World of Warcraft\_forever_\Interface\AddOns\ForeverTraderBridge`. The `.toc` must be directly inside that last folder.
-2. Restart WoW Forever and ensure **Forever Trader Bridge** is enabled on the character-selection addon list.
-3. Search for any item in **auxForever → Search**, exactly as you did with Bronze Bars. The addon passively records full price tiers when the client finishes receiving its results. Type **`/ftb`** to see how many item books have been recorded.
-4. Type **`/reload`**. This writes `ForeverTraderBridge.lua` to your existing account's `WTF\Account\<account>\SavedVariables` folder.
-5. In Forever Trader **Settings**, point **ForeverTraderBridge.lua (depth)** to that file, or leave blank if your Auctionator file sits beside it: the desktop app will look there automatically.
-6. Click **Refresh file**, open **ORDER BOOK**, then **Export for ChatGPT**. The app checks SavedVariables on disk every four seconds.
+The desktop app can look for the optional files beside `Auctionator.lua`.
 
-**Limitations:** Price depth is gathered only for items you actually open/search, not the entire auction house. Scans run inside WoW while you play, but **the desktop program does not see changes until `/reload` or logout**. No seller identities are saved. The companion has been checked against the documented 1.60.1 auction APIs and unit-tested through a sample SavedVariables file; it has **not yet been tested in a live WoW Forever client**. If the addon reports zero captured books after a detailed search, share any Lua/BugSack error and we'll adapt it.
+> **Important:** WoW writes SavedVariables on `/reload` or logout. Forever Trader watches saved files roughly every four seconds, but it cannot see unsaved changes in the game client. Always recheck live listings before trading.
 
-## Run now on Windows 11
+## Companion addon
 
-1. Extract the ZIP to a folder (for example `Desktop\ForeverTrader`).
-2. **Double-click `START_WINDOWS.cmd`** if Python 3 is already installed. Uses only Python standard library; no `pip install` necessary to run.
-3. Open **Settings**. Select your game's `Auctionator.lua` in `World of Warcraft\_forever_\WTF\Account\<account>\SavedVariables\` (or the app may find it automatically).
-4. Optionally choose `auxForever.lua` to resolve some item IDs to names. The app will fall back to this sibling file automatically if present.
-5. The app imports the stored scan and watches the file for changes every ~4 seconds. **A new WoW scan only reaches disk after `/reload` or logout**. The source data does not provide live listing updates between saves.
-6. Use **ORDER BOOK** after saving a detailed search, and **MARKET MOVERS** after the second scan to view price drops and rises immediately. These are *observation-only*, not buy signals; availability is a daily peak and a previous min ask is not fair value.
-7. Use the **WATCHLIST** tab to specify price targets. Alerts are triggered only by newly imported saved snapshots, with an optional Windows beep.
-8. Click **Export for ChatGPT**, then upload the ZIP in the chat for manual trade-by-trade recommendations.
+The optional **ForeverTraderBridge** addon is required for detailed price-depth capture and automatic transaction receipts. Basic Auctionator analysis does not require it.
 
-**No Python installed?** Install Python 3 from [python.org](https://www.python.org/downloads/windows/), or use the prebuilt EXE from your project's GitHub Releases after publishing a tagged build.
+### Install the Bridge
 
-## Make your own single-file Windows EXE
+1. Download and extract `ForeverTrader-source.zip` from [the latest release](https://github.com/simon-hirst/wow-forever-trader/releases/latest).
+2. Completely close WoW Forever.
+3. Double-click `INSTALL_ADDON_WINDOWS.cmd` in the extracted folder, supplying your AddOns directory if prompted.
+4. Restart WoW Forever and enable **Forever Trader Bridge** on the character-selection addon list.
+5. Open the Auction House and perform a detailed item search using auxForever, Auctionator or the default interface.
+6. Type `/ftb` to check captured order books, then `/reload` to save the data.
+7. In the desktop app, refresh the files and open **ORDER BOOK** or **AUTO ACTIVITY**. Select the Bridge SavedVariables path in Settings if automatic discovery fails.
 
-Double-click `BUILD_WINDOWS_EXE.cmd`. This installs PyInstaller and builds `dist\ForeverTrader.exe` (no Python required for the *recipient* running the EXE). **A compiled EXE is not prebuilt in this source ZIP** because it must be compiled for Windows. Alternatively, the GitHub Actions workflow below builds it in a Windows runner.
+For manual installation, copy the `wow_addon/ForeverTraderBridge` folder into:
 
-## Enable super-fast GitHub releases and app auto-updates
+```text
+World of Warcraft\_forever_\Interface\AddOns\ForeverTraderBridge\
+```
 
-The desktop app has **built-in auto-update checking**, checksum verification and user-confirmed install. Auto-update is *wired in* but does **not work until a repository publishes a valid release**.
+`ForeverTraderBridge.toc` must be directly inside that folder.
 
-1. Create an empty GitHub repo, e.g. `simon-hirst/wow-forever-trader` (or change repository under Settings).
-2. Push this project, **including `.github/workflows/windows-release.yml`**:
-   ```powershell
-   git init
-   git add .
-   git commit -m "Initial Forever Trader dashboard"
-   git branch -M main
-   git remote add origin git@github.com:simon-hirst/wow-forever-trader.git
-   git push -u origin main
-   ```
-3. For each release, increment `VERSION` in `trader/__init__.py`, commit your changes, and tag it:
-   ```powershell
-   git add .
-   git commit -m "Improve trading signals"
-   git push
-   git tag v0.3.0
-   git push origin v0.3.0
-   ```
-4. GitHub Actions builds the Windows EXE and publishes **`ForeverTrader.exe` plus `ForeverTrader.exe.sha256`** as release assets.
-5. Both Python source and EXE check releases on startup and about every 20 minutes, then **ask before updating**. It downloads and verifies the SHA-256 checksum files over HTTPS from your configured GitHub repository. *SHA-256 protects download integrity, not the repo owner's trustworthiness; use a repo you control.*
+### In-game commands
 
-For this first upgraded release use `v0.3.0`, which matches `trader/__init__.py`. The included setup script handles the initial commit, repository and tag. GitHub's default workflow token may need **read/write permissions** to create a Release.
+| Command | Purpose |
+| --- | --- |
+| `/ftb` | Display the number of captured item books |
+| `/ftmoney` | Display the last recorded wallet balance and transaction event count |
+| `/reload` | Save addon data to disk and reload the interface |
 
-> ChatGPT cannot change this program autonomously in the background. Auto-updates deliver releases **you or I have prepared and you have published**, not autonomous strategies or guaranteed profit. When you share new exports, I can revise the source and you can publish a new version; installed copies will then find that release automatically.
+The Bridge listens to game search-result and transaction events. It captures only items you actually search for and does not issue its own Auction House queries or transmit data over the internet.
 
-## How data works
+**Upgrading from a version before v0.3.0?** Reinstall the Bridge with WoW closed to enable the newer receipt and wallet-tracking format. Old transactions cannot be retroactively reconstructed.
 
-- Auctionator uses a Lua SavedVariables string containing a **CBOR** database; this app decodes `m` (last observed minimum buyout), `a` (maximum observed daily availability), `h` (daily high observed minimum), and `l` (daily low observed minimum).
-- The app stores each distinct saved-file version in a local SQLite database at `%APPDATA%\ForeverTrader\market.sqlite3` and compares recorded minima across snapshots. From v0.1.1, exports also include `market_movers.csv` with both prices, observed peak quantities and their changes.
-- **Signals are not trade recommendations**: `RECHECK` requires 2 earlier snapshots, at least a 20% drop below their median, recorded availability >0, and sufficient cash after reserved funds. Every proposed buy must be verified in the in-game live AH listing.
-- The Trade Journal tracks recorded manual purchases/sales and *estimated* realized profit after a 5% faction AH fee and manually added fees/deposits. Only completed trades you explicitly log are counted.
-- The data does **not** contain a full order book, sale volumes, or confirmed sell-through. A low asking price does not imply a good flip. It does not perform auction-house transactions or inject into the game.
-- Item names are resolved from auxForever when available, a small built-in common-item map, and user-editable local labels; unfamiliar IDs stay numeric rather than being guessed.
-- Set personal buy-price alert thresholds and rename unfamiliar item IDs from the desktop app. Threshold hits still require manually checking the current listing.
-- The app keeps data on your PC unless **you manually export** a ZIP to share. Automatic logs can include your character name and saved wallet balance; review exports before sharing. Exports include market observations, transaction records and your configured initial balance. Don't upload entire WTF folders or account secrets.
+## Market analysis
 
-## Tests
+### Auctionator snapshots
 
-```shell
+Forever Trader decodes Auctionator's local dbversion 8 CBOR market database. It uses recorded minimum asking prices, daily low/high observations and peak observed availability.
+
+Distinct scan timestamps are used for comparisons. Repeated writes with the same scan timestamp update that observation rather than artificially increasing the number of independent scans.
+
+**MARKET MOVERS** displays price increases and decreases starting with your second distinct scan. The stronger `RECHECK` signal requires at least two earlier observations, a drop of at least 20% below their median, positive recorded availability and sufficient unreserved cash.
+
+### Order book and vendor flips
+
+The Bridge adds detailed price tiers from completed searches. The app separates potential vendor trades from speculative resale candidates.
+
+| Signal | Meaning |
+| --- | --- |
+| `VENDOR` | Potential below-vendor opportunity; verify the live price and NPC payout |
+| `INSPECT` | Possible commodity resale gap worth manually investigating |
+| `CAUTION` / `REVIEW` | Insufficient certainty or a case requiring manual checks |
+| `PARTIAL` | Incomplete search results |
+| `STALE` | Captured depth is over ten minutes old |
+| `SKIP` | Candidate does not pass the applicable checks |
+| `RECHECK` | Historical asking-price change worth investigating |
+
+Speculative depth analysis defaults to at most 25% of unreserved cash and five units in a cheap tier. These source-level limits are not a guarantee of profit. Equipment auctions with varying stack sizes require additional manual review.
+
+**A low asking price is not a sale, fair value or proof of demand.** Observed availability is not sales volume. Speculative resale estimates do not include listing deposits. Check the live listing, item quantity, actual vendor price and applicable fees before buying.
+
+## Trade journal and automatic receipts
+
+Forever Trader supports manual entries as well as conservative imports from the Bridge.
+
+| Receipt | How it is handled |
+| --- | --- |
+| Confirmed AH buy | A successful purchase matched to one wallet debit and a known quantity |
+| Confirmed NPC sell | Item decreases whose known NPC prices exactly explain the wallet gain |
+| Review | Ambiguous activity, mixed transactions or missing evidence; excluded from automatic profit totals |
+| Wallet change | Observed cash movement, with character, time and context; not automatically a trade |
+
+Confirmed receipts are imported once into the FIFO journal. The journal distinguishes Auction House sales (5% commission in its current model) from vendor sales (no AH commission). Manually entered fees and deposits can be included in the accounting.
+
+Use **Verify selected receipt** only after checking the actual item, quantity and total copper. **Complete NPC flip** is for an already-executed buy and vendor sale that have not been separately logged.
+
+The last saved wallet is a game observation, not an extrapolation from the journal. Wallet changes can lag until `/reload`, and unmatched auction mail, repairs, bids and other activity require manual bookkeeping.
+
+## Optional quick-sniper overlay
+
+The separate auxForever patch adds a manual-click, cursor-adjacent shortcut for potential vendor deals. It uses auxForever's existing selection, live price refresh and Buy/Confirm mechanism. Each buy and confirmation requires a separate user action.
+
+### Installation
+
+With WoW completely closed and auxForever already installed, run from the extracted source ZIP in PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\INSTALL_QUICK_SNIPE_WINDOWS.ps1
+```
+
+Restart the game afterwards. To uninstall the patch, close WoW and run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\INSTALL_QUICK_SNIPE_WINDOWS.ps1 -Uninstall
+```
+
+Review the script before running it. The overlay limits commodity orders to five units, estimates spending against a 5s reserve and disables its Confirm shortcut if the actual server quote would breach that reserve. It also prevents switching items while the existing buy bar holds an outstanding quote.
+
+> This optional patch is experimental and has not been validated in a live WoW Forever client. Check server rules before installing it, back up your addon, and test with one low-value vendor-only trade. The desktop app and Bridge can be used without the overlay. No claim is made that the overlay or addon has been approved by the server operator.
+
+## Settings
+
+| Setting | Purpose |
+| --- | --- |
+| Auctionator file | Select the saved market database |
+| auxForever file | Optional additional item names |
+| Bridge file | Select the saved order-book and receipt data |
+| Bankroll and reserve | Configure your own cash and risk assumptions |
+| Watchlist targets | Set item-specific price thresholds in the Watchlist tab |
+| GitHub repository | Select a trusted source for application updates |
+| Bridge sync | Optionally keep an existing Bridge installation synced with app updates |
+
+Some advanced scoring limits are configurable in the source rather than the settings interface.
+
+## Data exports and privacy
+
+Forever Trader stores its trading data locally in:
+
+```text
+%APPDATA%\ForeverTrader\market.sqlite3
+```
+
+Use **Export for ChatGPT** to produce a ZIP of market and trading data for optional manual analysis. An AI service is not required to use the desktop application.
+
+Exports include data such as:
+
+- `market_latest.csv` — latest market observations
+- `market_movers.csv` — changes across scans
+- `order_books.csv` — captured price tiers
+- `wallet_changes.csv` — recorded wallet deltas
+- Trading journal and market history data
+
+Review your exports before sharing: they may contain your character name, wallet balance and transaction history. Never share your entire WTF folder or account credentials.
+
+Market data is not automatically uploaded by the desktop app or Bridge. Update checks contact your configured GitHub repository. The application stores no seller identities in its captured order books.
+
+## Updating
+
+Forever Trader checks GitHub Releases on startup and approximately every 20 minutes. It asks before installing a newer version and supports both the compiled executable and Python-source installation.
+
+Updates verify the SHA-256 checksum published with the corresponding release asset, then replace application files and restart. Your data under `%APPDATA%\ForeverTrader` is preserved. Use a repository you trust; a checksum alone is not a cryptographic publisher signature.
+
+You can also update manually:
+
+1. Close the desktop app.
+2. Download the latest executable or source ZIP from [GitHub Releases](https://github.com/simon-hirst/wow-forever-trader/releases/latest).
+3. Replace the application files and restart.
+4. Reinstall the Bridge with WoW closed if the release includes addon changes, or use the optional Bridge sync setting for an already installed addon.
+
+## Troubleshooting
+
+### The market dashboard is empty or outdated
+
+- Confirm Auctionator is installed and has completed a scan.
+- Type `/reload` or log out to save its data.
+- Verify the path to `Auctionator.lua` in Settings.
+- Click **Refresh file**.
+- Check that your Auctionator database format is supported (dbversion 8 CBOR).
+
+### The order book is empty
+
+- Install and enable Forever Trader Bridge.
+- Make a detailed item search in-game, not just a general browse.
+- Run `/ftb` and then `/reload`.
+- Verify the Bridge SavedVariables path in Settings.
+
+### The wallet or profit is wrong
+
+Check `/ftmoney`, save with `/reload`, and review **AUTO ACTIVITY**. Ambiguous receipts are deliberately excluded from realised-profit totals. Do not duplicate automatically imported trades with manual journal entries.
+
+### The quick-sniper overlay is stuck
+
+Use at least v0.3.3, reinstall the optional patch with WoW closed, and restart the client. If it remains unreliable, uninstall the patch and use the original auxForever interface.
+
+### Reporting an issue
+
+[Open an issue](https://github.com/simon-hirst/wow-forever-trader/issues/new) with your application version, WoW client version, addon versions, reproduction steps and any relevant error messages. Remove private account details and review data exports before attaching them.
+
+## Run from source
+
+### Requirements
+
+- Windows 11
+- Python 3 (the release workflow uses Python 3.12)
+- Git, if cloning the repository
+
+The desktop app uses the Python standard library; running from source does not require installing pip dependencies. A Windows Python installation should include Tkinter.
+
+```powershell
+git clone https://github.com/simon-hirst/wow-forever-trader.git
+cd wow-forever-trader
+python app.py
+```
+
+Alternatively, double-click `START_WINDOWS.cmd` after extracting the source archive.
+
+### Run tests
+
+```powershell
 python -m unittest discover -s tests -v
 ```
 
-Initial tested baseline: uploaded 2026-11-05 Auctionator market with **472 price-bearing entries**, one internal version entry removed, with additional item names resolved by the bundled known-materials dictionary. This input is **not included in the public source ZIP**.
+### Build a standalone Windows executable
 
-## Previous changes in v0.1.1
+Double-click `BUILD_WINDOWS_EXE.cmd`, or run:
 
-- Added **MARKET MOVERS** with Drops >20%, Rises >20%, and All changes; works from the second scan, while high-confidence OPPORTUNITIES still require two older snapshots.
-- Added previous scan price and observed peak quantity to exported `market_latest.csv`, and new `market_movers.csv`.
-- Only compare consecutive scans from the same market.
-- No order book or automatic trading is implied; do not mistake price movement for realised profit.
+```powershell
+python -m pip install --upgrade pyinstaller
+python -m PyInstaller --clean --noconfirm --onefile --windowed --name ForeverTrader --paths . --add-data "wow_addon;wow_addon" app.py
+```
+
+The resulting executable is `dist\ForeverTrader.exe` and does not require Python on the target PC.
+
+## Project structure
+
+```text
+wow-forever-trader/
+├── .github/workflows/windows-release.yml
+├── app.py
+├── trader/
+│   ├── __init__.py
+│   ├── auctionator.py
+│   ├── bridge.py
+│   ├── market.py
+│   ├── orderbook.py
+│   ├── seed_names.py
+│   ├── ui.py
+│   ├── updater.py
+│   ├── addon_sync.py
+│   └── source_update_helper.py
+├── wow_addon/ForeverTraderBridge/
+├── scripts/
+├── tools/
+├── tests/
+├── START_WINDOWS.cmd
+├── BUILD_WINDOWS_EXE.cmd
+├── INSTALL_ADDON_WINDOWS.cmd
+├── INSTALL_QUICK_SNIPE_WINDOWS.ps1
+├── PUBLISH_RELEASE.ps1
+└── README.md
+```
+
+## Automated builds and releases
+
+GitHub Actions runs the test suite on Windows, packages the app using PyInstaller and prepares source and checksum assets. The workflow runs on main-branch pushes and version tags (and supports manual dispatch). It publishes the version from `trader/__init__.py` when that release does not already exist.
+
+Release assets:
+
+| File | Description |
+| --- | --- |
+| `ForeverTrader.exe` | Standalone Windows app |
+| `ForeverTrader.exe.sha256` | Executable checksum |
+| `ForeverTrader-source.zip` | Source code, companion addon and scripts |
+| `ForeverTrader-source.zip.sha256` | Source ZIP checksum |
+
+Maintainers can use the included release script, after reviewing changes and verifying the configured remote:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\PUBLISH_RELEASE.ps1 -Version 0.3.4
+```
+
+The version above is an example for a future release. See the [release workflow](.github/workflows/windows-release.yml) for the implementation.
+
+## Project status
+
+Forever Trader is an early-stage project targeting WoW Forever 1.60.1 and Auctionator's dbversion 8 format. Parsing and analytics are covered by automated tests, but the Bridge's newer transaction tracking and optional quick-sniper overlay still require live-client validation.
+
+### Recent changes
+
+- **v0.3.3:** Fixed quick-sniper selection handling and added quantity, reserve and outstanding-quote safeguards.
+- **v0.3.2:** Improved purchase evidence and merchant receipt tracking; introduced wallet delta exports and the optional manual-click overlay.
+- **v0.3.1:** Fixed Windows SQLite connection cleanup during tests and updates.
+- **v0.3.0:** Added automatic trading receipts, saved-wallet tracking and updates for both source and executable installations.
+- **v0.2.x:** Introduced detailed order books, vendor-flip tracking and independent scan deduplication.
+
+See [GitHub Releases](https://github.com/simon-hirst/wow-forever-trader/releases) for version history.
 
 ## Roadmap
 
-- Verify the passive Bridge addon on the live Forever client, and handle any differences in event timing.
-- More complete equipment-auction/stack analysis and accurate listing deposits.
-- Price-depth and sell-through proxies using multiple snapshots, with explicit uncertainty.
-- Optional user-controlled near-live screen capture bridge (only if compliant with game rules and tested).
+- [ ] Validate Bridge events and receipt accuracy in live WoW Forever sessions
+- [ ] Improve equipment and variable-stack auction analysis
+- [ ] Improve listing-deposit accounting
+- [ ] Research depth and sell-through proxies without claiming observed asking prices are sales
+- [ ] Improve onboarding and diagnostics for new users
 
-### One-command future releases
+## Feedback and contributing
 
-Once your GitHub repo exists, you can also publish a new version from PowerShell with:
+Bug reports, feature suggestions and implementation feedback are welcome.
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\PUBLISH_RELEASE.ps1 -Version 0.3.1
-```
+- [Report a bug](https://github.com/simon-hirst/wow-forever-trader/issues/new)
+- [Browse existing issues](https://github.com/simon-hirst/wow-forever-trader/issues)
+- [View the source](https://github.com/simon-hirst/wow-forever-trader)
 
-The script stages only project source files (never the live WoW `WTF` contents), bumps the version, commits, pushes, and tags. The GitHub Actions workflow builds and releases the new EXE automatically. **Review your Git diff and verify the configured remote before publishing.**
+When proposing a change, describe the behaviour, include reproduction steps or test cases, and run the test suite. Do not commit real player exports or account data.
 
-## Trading example from your first scan (5 November 2026)
+## Acknowledgements
 
-Auctionator recorded these **asking-price minima**, NOT proven fair values or confirmed sales:
+Forever Trader builds on the market data made available by Auctionator, the optional item-name data and manual Sniper interface of auxForever, and WoW Forever's in-game auction events.
 
-| Item | Item ID | Scanned min ask | Scan's peak observed qty |
-| --- | ---: | ---: | ---: |
-| Linen Cloth | 2589 | 22c | 5,348 |
-| Copper Ore | 2770 | 18c | 6,063 |
-| Copper Bar | 2840 | 18c | 5,055 |
-| Light Leather | 2318 | 20c | 3,287 |
-| Peacebloom | 2447 | 11c | 5,887 |
-| Silverleaf | 765 | 10c | 5,815 |
+Built with Python, Tkinter, Lua, SQLite and PyInstaller.
 
-No purchases can be justified solely from this single snapshot: none of these numbers tells you future demand or whether the lowest stack remains. Compare a later saved scan, inspect live listings and calculate fees before buying.
+## Disclaimer
+
+Forever Trader is an independent community project. It is not affiliated with or endorsed by Blizzard Entertainment, the WoW Forever server operators or the maintainers of Auctionator or auxForever.
+
+The project is a market-research and bookkeeping tool, not a trading bot. Its estimates are not guarantees of profit, and users remain responsible for all in-game transactions. Always follow the applicable server rules and verify live data before trading or installing optional patches.
+
+## Licence
+
+The source is publicly visible on GitHub. A formal redistribution or open-source licence has not yet been specified in this repository. Please obtain permission from the project owner before redistributing or reusing the code beyond rights granted by applicable law and GitHub's terms.
+
+---
+
+**If you find Forever Trader useful, consider giving the repository a star!**
+
+[![Star on GitHub](https://img.shields.io/badge/Star_on_GitHub-181717?style=for-the-badge&logo=github&logoColor=white)](https://github.com/simon-hirst/wow-forever-trader)
+[![Report a Bug](https://img.shields.io/badge/Report_a_Bug-red?style=for-the-badge&logo=github&logoColor=white)](https://github.com/simon-hirst/wow-forever-trader/issues/new)
+[![Download](https://img.shields.io/badge/Download_Forever_Trader-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/simon-hirst/wow-forever-trader/releases/latest)
