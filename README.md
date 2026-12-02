@@ -6,6 +6,7 @@
 [![Latest release](https://img.shields.io/github/v/release/simon-hirst/wow-forever-trader)](https://github.com/simon-hirst/wow-forever-trader/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/simon-hirst/wow-forever-trader/total)](https://github.com/simon-hirst/wow-forever-trader/releases)
 [![Build](https://github.com/simon-hirst/wow-forever-trader/actions/workflows/windows-release.yml/badge.svg)](https://github.com/simon-hirst/wow-forever-trader/actions/workflows/windows-release.yml)
+[![License](https://img.shields.io/github/license/simon-hirst/wow-forever-trader)](LICENSE)
 [![Stars](https://img.shields.io/github/stars/simon-hirst/wow-forever-trader)](https://github.com/simon-hirst/wow-forever-trader/stargazers)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2011-0078D4)](https://github.com/simon-hirst/wow-forever-trader/releases/latest)
 [![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
@@ -353,7 +354,7 @@ Forever Trader is an early-stage project targeting WoW Forever 1.60.1 and Auctio
 - **v0.3.0:** Added automatic trading receipts, saved-wallet tracking and updates for both source and executable installations.
 - **v0.2.x:** Introduced detailed order books, vendor-flip tracking and independent scan deduplication.
 
-See [GitHub Releases](https://github.com/simon-hirst/wow-forever-trader/releases) for version history.
+See [CHANGELOG.md](CHANGELOG.md) and [GitHub Releases](https://github.com/simon-hirst/wow-forever-trader/releases) for version history.
 
 ## Roadmap
 
@@ -363,7 +364,7 @@ See [GitHub Releases](https://github.com/simon-hirst/wow-forever-trader/releases
 - [ ] Research depth and sell-through proxies without claiming observed asking prices are sales
 - [ ] Improve onboarding and diagnostics for new users
 
-## Feedback and contributing
+## Contributing
 
 Bug reports, feature suggestions and implementation feedback are welcome.
 
@@ -372,6 +373,8 @@ Bug reports, feature suggestions and implementation feedback are welcome.
 - [View the source](https://github.com/simon-hirst/wow-forever-trader)
 
 When proposing a change, describe the behaviour, include reproduction steps or test cases, and run the test suite. Do not commit real player exports or account data.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines and [SECURITY.md](SECURITY.md) for private security reporting.
 
 ## Acknowledgements
 
@@ -387,7 +390,7 @@ The project is a market-research and bookkeeping tool, not a trading bot. Its es
 
 ## Licence
 
-The source is publicly visible on GitHub. A formal redistribution or open-source licence has not yet been specified in this repository. Please obtain permission from the project owner before redistributing or reusing the code beyond rights granted by applicable law and GitHub's terms.
+Forever Trader is released under the [MIT Licence](LICENSE). You may use, modify and redistribute the project’s MIT-licensed code under those terms. Third-party software and data remain subject to their respective licences and terms.
 
 ---
 
